@@ -1,4 +1,4 @@
-"""Pure-Python RAG from scratch (inspired by ngxson/make-your-own-rag)."""
+"""Pure-Python RAG primitives, text helpers, and confidence guardrails."""
 
 from __future__ import annotations
 
@@ -8,56 +8,59 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_CONTEXT_TAG_RE = re.compile(r"</?context\b[^>]*>", re.IGNORECASE)
-_CONF_STOPWORDS = frozenset(
-    {
-        "the",
-        "a",
-        "an",
-        "is",
-        "are",
-        "was",
-        "were",
-        "in",
-        "on",
-        "at",
-        "to",
-        "for",
-        "of",
-        "and",
-        "or",
-        "by",
-        "with",
-        "from",
-        "that",
-        "this",
-        "it",
-        "as",
-        "be",
-        "can",
-        "how",
-        "what",
-        "why",
-        "which",
-        "who",
-        "when",
-        "where",
-        "do",
-        "does",
-        "did",
-        "many",
-        "much",
-        "should",
-        "i",
-        "my",
-        "our",
-        "use",
-        "used",
-    }
+_PROMPT_TAG_RE = re.compile(r"</?(?:context|answer)\b[^>]*>", re.IGNORECASE)
+_TOKEN_STEM_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*%?")
+_TOKEN_PLAIN_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+
+STOPWORDS: frozenset[str] = frozenset(
+    "the a an is are was were in on at to for of and or by with from that this "
+    "it as be can how what why which who when where do does did many much should "
+    "i my our use used".split()
 )
 
 
-def dot_product(vec_a: list[float], vec_b: list[float]) -> float:
+def clamp(val: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    """Clamp `val` into `[lo, hi]`."""
+    return max(lo, min(hi, val))
+
+
+def tokenize(
+    text: str,
+    *,
+    stem: bool = True,
+    drop_stopwords: bool = False,
+) -> list[str]:
+    """Tokenize text into lowercase alphanumeric/hyphenated tokens."""
+    pattern = _TOKEN_STEM_RE if stem else _TOKEN_PLAIN_RE
+    tokens: list[str] = []
+    for tok in pattern.findall(text.lower()):
+        if drop_stopwords and (tok in STOPWORDS or (not stem and len(tok) <= 1)):
+            continue
+        tokens.append(tok)
+        if not stem:
+            continue
+        if len(tok) > 4 and tok.endswith("ing"):
+            tokens.append(tok[:-3])
+        elif (len(tok) > 4 and tok.endswith("ed")) or (
+            len(tok) > 3 and tok.endswith("es")
+        ):
+            tokens.append(tok[:-2])
+        elif len(tok) > 3 and tok.endswith("s") and not tok.endswith("ss"):
+            tokens.append(tok[:-1])
+    return tokens
+
+
+def split_sentences(text: str, min_len: int = 12) -> list[str]:
+    """Split text into sentences/lines with length at least `min_len`."""
+    return [
+        cleaned
+        for s in _SENTENCE_SPLIT_RE.split(text)
+        if len(cleaned := s.strip()) >= min_len
+    ]
+
+
+def dot_product(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
     """Compute the dot product of two equal-length vectors."""
     if len(vec_a) != len(vec_b):
         raise ValueError(
@@ -66,18 +69,34 @@ def dot_product(vec_a: list[float], vec_b: list[float]) -> float:
     return sum(a * b for a, b in zip(vec_a, vec_b))
 
 
-def vector_norm(vec: list[float]) -> float:
+def vector_norm(vec: Sequence[float]) -> float:
     """Compute the Euclidean (L2) magnitude of a vector."""
     return math.sqrt(sum(x * x for x in vec))
 
 
-def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
-    """Compute cosine similarity between two vectors in [-1.0, 1.0]."""
+def normalize_vector(vec: Sequence[float]) -> list[float]:
+    """Return a unit-normalized copy of `vec` (or zeros if norm is 0)."""
+    norm = vector_norm(vec)
+    return [round(x / norm, 6) for x in vec] if norm > 0.0 else [0.0] * len(vec)
+
+
+def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
+    """Compute cosine similarity between two equal-length vectors in [-1.0, 1.0]."""
+    dot = dot_product(vec_a, vec_b)
     norm_a = vector_norm(vec_a)
     norm_b = vector_norm(vec_b)
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
-    return dot_product(vec_a, vec_b) / (norm_a * norm_b)
+    return clamp(dot / (norm_a * norm_b), -1.0, 1.0)
+
+
+def resolve_batch_embedder(
+    embed_fn: Callable[[str], list[float]],
+) -> Callable[[Sequence[str]], list[list[float]]] | None:
+    """Return bound `embed_batch` method from `embed_fn`'s owner if available."""
+    owner = getattr(embed_fn, "__self__", None)
+    batch_attr = getattr(owner, "embed_batch", None)
+    return batch_attr if callable(batch_attr) else None
 
 
 @dataclass
@@ -88,18 +107,24 @@ class SimpleVectorDB:
 
     def index_chunks(
         self,
-        chunks: list[str],
+        chunks: Sequence[str],
         embed_fn: Callable[[str], list[float]],
     ) -> int:
-        for chunk in chunks:
-            cleaned = chunk.strip()
-            if cleaned:
-                self.entries.append((cleaned, embed_fn(cleaned)))
+        cleaned = [stripped for chunk in chunks if (stripped := chunk.strip())]
+        if not cleaned:
+            return len(self.entries)
+        batch_fn = resolve_batch_embedder(embed_fn)
+        vectors = batch_fn(cleaned) if batch_fn is not None else [embed_fn(c) for c in cleaned]
+        if len(vectors) != len(cleaned):
+            raise ValueError(
+                f"Batch embedder returned {len(vectors)} vectors for {len(cleaned)} chunks."
+            )
+        self.entries.extend(zip(cleaned, vectors))
         return len(self.entries)
 
     def retrieve(
         self,
-        query_embedding: list[float],
+        query_embedding: Sequence[float],
         top_n: int = 3,
         min_score: float = 0.0,
     ) -> list[tuple[str, float]]:
@@ -122,14 +147,15 @@ def load_ev_facts(path: str | Path | None = None) -> list[str]:
         else Path(path)
     )
     return [
-        line.strip()
+        stripped
         for line in file_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        if (stripped := line.strip())
     ]
 
 
-def _sanitize_context_tags(text: str) -> str:
-    return _CONTEXT_TAG_RE.sub(
+def sanitize_prompt_tags(text: str) -> str:
+    """Escape `<context>` and `<answer>` delimiter tags inside untrusted text."""
+    return _PROMPT_TAG_RE.sub(
         lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
         text,
     )
@@ -147,11 +173,11 @@ def build_rag_prompt(
     for idx, item in enumerate(retrieved_chunks):
         if isinstance(item, str):
             has_raw_str = True
-            blocks.append(_sanitize_context_tags(item))
+            blocks.append(sanitize_prompt_tags(item))
         else:
             blocks.append(
                 f"[Fact #{idx + 1} | similarity={item[1]:.3f}] "
-                f"{_sanitize_context_tags(item[0])}"
+                f"{sanitize_prompt_tags(item[0])}"
             )
     cite_note = (
         " Cite chunk numbers (e.g., [Chunk #2]) for every factual claim."
@@ -179,24 +205,18 @@ def compute_retrieval_confidence(
 ) -> float:
     """Compute a calibrated retrieval confidence score in `[0.0, 1.0]`."""
     if rerank_score is not None:
-        return round(max(0.0, min(1.0, float(rerank_score))), 4)
+        return round(clamp(float(rerank_score)), 4)
 
     vec_raw = max(0.0, float(vector_score))
-    vec_conf = max(0.0, min(1.0, (vec_raw - 0.30) / 0.55)) if vec_raw > 0.0 else 0.0
+    vec_conf = clamp((vec_raw - 0.30) / 0.55) if vec_raw > 0.0 else 0.0
 
     bm25_raw = max(0.0, float(bm25_score))
     bm25_conf = bm25_raw / (bm25_raw + 2.5) if bm25_raw > 0.0 else 0.0
 
     if query.strip() and chunk_text.strip():
-        q_toks = {
-            t
-            for t in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", query.lower())
-            if t not in _CONF_STOPWORDS and len(t) > 1
-        }
+        q_toks = set(tokenize(query, stem=False, drop_stopwords=True))
         if q_toks:
-            c_toks = set(
-                re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", chunk_text.lower())
-            )
+            c_toks = set(tokenize(chunk_text, stem=False))
             overlap = len(q_toks & c_toks) / len(q_toks)
             if overlap == 0.0:
                 bm25_conf = 0.0
@@ -204,8 +224,7 @@ def compute_retrieval_confidence(
             else:
                 bm25_conf *= 0.5 + 0.5 * overlap
 
-    g_conf = max(0.0, min(1.0, float(graph_score)))
-    return round(max(vec_conf, bm25_conf, g_conf), 4)
+    return round(max(vec_conf, bm25_conf, clamp(float(graph_score))), 4)
 
 
 def format_abstention_response(

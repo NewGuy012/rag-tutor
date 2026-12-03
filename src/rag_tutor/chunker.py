@@ -8,6 +8,7 @@ from pathlib import Path
 
 MIN_CHUNK_CHARS = 15
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
+_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 
 _DOC_METADATA_DEFAULTS: dict[str, tuple[str, int]] = {
     "01_rag_fundamentals.md": ("foundations", 2024),
@@ -45,13 +46,29 @@ class Chunk:
     def word_count(self) -> int:
         return len(self.text.split())
 
+    def matches_filter(
+        self, department: str | None = None, min_year: int | None = None
+    ) -> bool:
+        """Return True when this chunk satisfies optional metadata filters."""
+        dept_ok = not department or department == "all" or self.department == department
+        year_ok = min_year is None or self.updated_year >= int(min_year)
+        return dept_ok and year_ok
+
 
 def extract_markdown_headings(text: str) -> list[tuple[int, str]]:
-    """Return `(char_offset, heading_title)` for all `#`..`###` headings in `text`."""
+    """Return `(char_offset, heading_title)` for `#`..`###` headings outside code fences."""
     headings: list[tuple[int, str]] = []
     cursor = 0
+    active_fence: str | None = None
     for line in text.splitlines(keepends=True):
-        if m := _HEADING_RE.match(line.strip()):
+        stripped = line.strip()
+        if fence_m := _FENCE_RE.match(line):
+            marker = fence_m.group(1)
+            if active_fence is None:
+                active_fence = marker[0]
+            elif marker[0] == active_fence:
+                active_fence = None
+        elif active_fence is None and (m := _HEADING_RE.match(stripped)):
             headings.append((cursor, m.group(2).strip()))
         cursor += len(line)
     return headings
@@ -66,7 +83,6 @@ def chunk_fixed_character(
     """Split text into fixed-character windows with configurable sliding overlap."""
     chunk_size = max(60, int(chunk_size))
     chunk_overlap = max(0, min(int(chunk_overlap), chunk_size - 20))
-
     if not text.strip():
         return []
 
@@ -84,8 +100,7 @@ def chunk_fixed_character(
         raw_slice = text[start:end]
         snippet = raw_slice.strip()
         if len(snippet) >= MIN_CHUNK_CHARS:
-            lead = len(raw_slice) - len(raw_slice.lstrip())
-            c_start = start + lead
+            c_start = start + (len(raw_slice) - len(raw_slice.lstrip()))
             c_end = c_start + len(snippet)
             cid = len(chunks) + 1
             chunks.append(
@@ -96,9 +111,7 @@ def chunk_fixed_character(
                     text=snippet,
                     start_char=c_start,
                     end_char=c_end,
-                    overlap_chars=max(0, chunks[-1].end_char - c_start)
-                    if chunks
-                    else 0,
+                    overlap_chars=max(0, chunks[-1].end_char - c_start) if chunks else 0,
                     department=department,
                     updated_year=updated_year,
                 )
@@ -118,27 +131,30 @@ def chunk_markdown_sections(
     doc_source: str = "document.md",
 ) -> list[Chunk]:
     """Split Markdown by `#`..`###` headings and subdivide long sections."""
-    sections: list[tuple[str, str, int, int]] = []
-    title, buf, sec_start, cursor = "Introduction", [], 0, 0
-    for line in [*text.splitlines(keepends=True), None]:
-        m = _HEADING_RE.match(line.strip()) if line is not None else None
-        if buf and (line is None or m):
-            raw_sec = "".join(buf)
-            sec_text = raw_sec.strip()
-            if len(sec_text) >= MIN_CHUNK_CHARS:
-                lead = len(raw_sec) - len(raw_sec.lstrip())
-                c_start = sec_start + lead
-                sections.append((title, sec_text, c_start, c_start + len(sec_text)))
-            buf, sec_start = [], cursor
-        if line is not None:
-            if m:
-                title = m.group(2).strip()
-            buf.append(line)
-            cursor += len(line)
+    if not text.strip():
+        return []
+    max_chunk_size = max(60, int(max_chunk_size))
+    headings = extract_markdown_headings(text)
+
+    bounds: list[tuple[str, int, int]] = []
+    if not headings:
+        bounds.append(("Introduction", 0, len(text)))
+    else:
+        if headings[0][0] > 0:
+            bounds.append(("Introduction", 0, headings[0][0]))
+        for idx, (pos, title) in enumerate(headings):
+            end_pos = headings[idx + 1][0] if idx + 1 < len(headings) else len(text)
+            bounds.append((title, pos, end_pos))
 
     chunks: list[Chunk] = []
     department, updated_year = infer_doc_metadata(doc_source)
-    for sec_title, sec_text, s_start, s_end in sections:
+    for sec_title, raw_start, raw_end in bounds:
+        raw_sec = text[raw_start:raw_end]
+        sec_text = raw_sec.strip()
+        if len(sec_text) < MIN_CHUNK_CHARS:
+            continue
+        s_start = raw_start + (len(raw_sec) - len(raw_sec.lstrip()))
+        s_end = s_start + len(sec_text)
         if len(sec_text) <= max_chunk_size:
             chunks.append(
                 Chunk(
@@ -154,9 +170,7 @@ def chunk_markdown_sections(
             )
         else:
             for idx, sc in enumerate(
-                chunk_fixed_character(
-                    sec_text, max_chunk_size, chunk_overlap, doc_source
-                )
+                chunk_fixed_character(sec_text, max_chunk_size, chunk_overlap, doc_source)
             ):
                 sc.chunk_id = len(chunks) + 1
                 sc.section_title = f"{sec_title} (Part {idx + 1})"
@@ -177,17 +191,11 @@ def chunk_document(
     """Dispatch document chunking by strategy (`'markdown'` or `'fixed'`)."""
     if strategy == "fixed":
         return chunk_fixed_character(
-            text,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            doc_source=doc_source,
+            text, chunk_size=chunk_size, chunk_overlap=chunk_overlap, doc_source=doc_source
         )
     if strategy == "markdown":
         return chunk_markdown_sections(
-            text,
-            max_chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            doc_source=doc_source,
+            text, max_chunk_size=chunk_size, chunk_overlap=chunk_overlap, doc_source=doc_source
         )
     raise ValueError(
         f"Unsupported chunking strategy {strategy!r}; expected 'markdown' or 'fixed'."
