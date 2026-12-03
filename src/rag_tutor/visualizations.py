@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from .agentic_rag import AgenticTrace
 from .chunker import Chunk, extract_markdown_headings
 from .duckdb_store import DuckDBChunkRecord
+from .evaluator import EvalSummaryReport
 from .hybrid_search import HybridSearchResult
 from .llm_backend import (
     SEMANTIC_CLUSTERS,
@@ -1284,3 +1285,203 @@ def build_modular_rag_mermaid(
     else:
         lines.append('    Rerank --> LLM["Grounded LLM Synthesis (Llama.app)"]')
     return "\n".join(lines)
+
+
+def _triad_color(score: float) -> str:
+    if score >= 0.75:
+        return "#2dd4bf"
+    if score >= 0.5:
+        return "#fbbf24"
+    return "#f43f5e"
+
+
+def render_eval_leaderboard_svg(reports: Sequence[EvalSummaryReport]) -> str:
+    """Render grouped horizontal benchmark bars comparing pipeline configurations."""
+    if not reports:
+        return ""
+
+    width = 720
+    row_h = 68
+    height = 42 + len(reports) * row_h
+    x_lbl, x_bar, bar_w, x_val = 12, 235, 360, 606
+    metrics = (
+        ("Recall@K", "recall_at_k", "#38bdf8"),
+        ("MRR", "mrr", "#2dd4bf"),
+        ("nDCG@K", "ndcg_at_k", "#c084fc"),
+        ("Abstain", "abstention_accuracy", "#f59e0b"),
+    )
+
+    rows_svg: list[str] = []
+    for idx, rep in enumerate(reports):
+        y0 = 28 + idx * row_h
+        if idx > 0:
+            rows_svg.append(
+                f'<line x1="12" y1="{y0 - 6}" x2="{width - 12}" y2="{y0 - 6}" stroke="#1e293b" stroke-width="1"/>'
+            )
+        rows_svg.append(
+            f'<text x="{x_lbl}" y="{y0 + 13}" fill="#f8fafc" font-size="11" font-weight="bold">{_esc(_trunc(rep.config.name, 28))}</text>'
+            f'<text x="{x_lbl}" y="{y0 + 28}" fill="#94a3b8" font-size="9.5">'
+            f"Ctx={rep.context_relevance:.0%} · AnsRel={rep.answer_relevance:.0%} · {rep.avg_latency_ms:.1f}ms</text>"
+        )
+        for m_idx, (m_lbl, attr, color) in enumerate(metrics):
+            val = float(getattr(rep, attr))
+            my = y0 + m_idx * 14
+            fill_w = max(2.0, _clamp(val * 100.0) / 100.0 * bar_w)
+            rows_svg.append(
+                f'<g><text x="{x_bar - 8}" y="{my + 9}" fill="#cbd5e1" font-size="9" text-anchor="end">{m_lbl}</text>'
+                f'<rect x="{x_bar}" y="{my + 1}" width="{bar_w}" height="9" rx="3" fill="#1e293b"/>'
+                f'<rect x="{x_bar}" y="{my + 1}" width="{fill_w:.1f}" height="9" rx="3" fill="{color}">'
+                f"<title>{_esc(rep.config.name)} — {m_lbl}: {val:.1%}</title></rect>"
+                f'<text x="{x_val}" y="{my + 9}" fill="{color}" font-size="9.5" font-weight="bold">{val:.1%}</text></g>'
+            )
+
+    svg = _svg_frame(
+        width,
+        height,
+        f'<text x="{x_lbl}" y="16" fill="#94a3b8" font-size="10" font-weight="bold">CONFIGURATION</text>'
+        f'<text x="{x_bar}" y="16" fill="#94a3b8" font-size="10" font-weight="bold">RETRIEVAL & GUARDRAIL SCORES (0% → 100%)</text>'
+        f"{''.join(rows_svg)}",
+    )
+    return _card_shell(
+        "🏆 Pipeline Evaluation Leaderboard (Recall@K · MRR · nDCG@K · Abstention)",
+        '<span style="color:#38bdf8;">■ Recall@K</span> · <span style="color:#2dd4bf;">■ MRR</span> · <span style="color:#c084fc;">■ nDCG@K</span> · <span style="color:#f59e0b;">■ Abstention Acc.</span>',
+        svg,
+    )
+
+
+def render_rag_triad_svg(
+    context_rel: float,
+    groundedness: float,
+    answer_rel: float,
+    abstention_acc: float | None = None,
+    judge_mode: str = "retrieval+deterministic",
+) -> str:
+    """Render The RAG Triad triangle with edge scores and optional guardrail badge."""
+    width, height = 660, 270
+    qx, qy = 225, 42
+    cx, cy = 85, 224
+    ax, ay = 365, 224
+
+    c_ctx = _triad_color(context_rel)
+    c_grd = _triad_color(groundedness)
+    c_ans = _triad_color(answer_rel)
+
+    edges = (
+        (qx, qy, cx, cy, 108, 128, "Context Relevance", context_rel, c_ctx),
+        (cx, cy, ax, ay, 225, 246, "Groundedness", groundedness, c_grd),
+        (ax, ay, qx, qy, 342, 128, "Answer Relevance", answer_rel, c_ans),
+    )
+    edges_svg = "".join(
+        f'<g><line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{col}" stroke-width="3" opacity="0.85"/>'
+        f'<rect x="{lx - 58}" y="{ly - 14}" width="116" height="24" rx="6" fill="#0f172a" stroke="{col}" stroke-width="1.3"/>'
+        f'<text x="{lx}" y="{ly + 2}" fill="{col}" font-size="10" font-weight="bold" text-anchor="middle">'
+        f"{lbl}: {val:.0%}</text></g>"
+        for x1, y1, x2, y2, lx, ly, lbl, val, col in edges
+    )
+
+    nodes_svg = (
+        f'<rect x="{qx - 58}" y="{qy - 16}" width="116" height="32" rx="8" fill="#0c4a6e" stroke="#38bdf8" stroke-width="1.8"/>'
+        f'<text x="{qx}" y="{qy + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">User Query</text>'
+        f'<rect x="{cx - 66}" y="{cy - 16}" width="132" height="32" rx="8" fill="#134e4a" stroke="#2dd4bf" stroke-width="1.8"/>'
+        f'<text x="{cx}" y="{cy + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">Retrieved Context</text>'
+        f'<rect x="{ax - 66}" y="{ay - 16}" width="132" height="32" rx="8" fill="#3b0764" stroke="#c084fc" stroke-width="1.8"/>'
+        f'<text x="{ax}" y="{ay + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">Generated Answer</text>'
+    )
+
+    triad_avg = (context_rel + groundedness + answer_rel) / 3.0
+    abst_line = (
+        f'<text x="458" y="138" fill="#fbbf24" font-size="11" font-weight="bold">Abstention Acc: {abstention_acc:.1%}</text>'
+        if abstention_acc is not None
+        else ""
+    )
+    summary_panel = (
+        f'<rect x="442" y="34" width="202" height="196" rx="10" fill="#0f172a" stroke="#334155"/>'
+        f'<text x="458" y="58" fill="#94a3b8" font-size="10" font-weight="bold">TRIAD SCORECARD</text>'
+        f'<text x="458" y="88" fill="{_triad_color(triad_avg)}" font-size="22" font-weight="bold">{triad_avg:.1%}</text>'
+        f'<text x="458" y="106" fill="#cbd5e1" font-size="10">Mean RAG Triad Score</text>'
+        f"{abst_line}"
+        f'<text x="458" y="168" fill="#94a3b8" font-size="9.5">Context Rel: {context_rel:.1%}</text>'
+        f'<text x="458" y="185" fill="#94a3b8" font-size="9.5">Groundedness: {groundedness:.1%}</text>'
+        f'<text x="458" y="202" fill="#94a3b8" font-size="9.5">Answer Rel: {answer_rel:.1%}</text>'
+        f'<text x="458" y="220" fill="#64748b" font-size="9">Mode: {_esc(judge_mode)}</text>'
+    )
+
+    svg = _svg_frame(width, height, f"{edges_svg}{nodes_svg}{summary_panel}")
+    return _card_shell(
+        "🔺 The RAG Triad Evaluation Scorecard",
+        '<span style="color:#2dd4bf;">● ≥75% Strong</span> · <span style="color:#fbbf24;">● 50–74% Moderate</span> · <span style="color:#f43f5e;">● &lt;50% Needs Tuning</span>',
+        svg,
+    )
+
+
+def render_abstention_sweep_svg(
+    sweep_points: Sequence[dict[str, float]],
+    active_threshold: float = 0.0,
+) -> str:
+    """Render retention vs. refusal trade-off curves across abstention thresholds."""
+    if not sweep_points:
+        return ""
+
+    width, height = 680, 235
+    pad_l, pad_r, pad_t, pad_b = 54, 24, 28, 36
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+    max_t = max([0.8] + [float(p["threshold"]) for p in sweep_points])
+
+    def _px(t: float) -> float:
+        return pad_l + (min(max_t, max(0.0, t)) / max_t) * plot_w
+
+    def _py(val: float) -> float:
+        return pad_t + (1.0 - min(1.0, max(0.0, val))) * plot_h
+
+    grid_svg = "".join(
+        f'<line x1="{pad_l}" y1="{_py(y):.1f}" x2="{width - pad_r}" y2="{_py(y):.1f}" stroke="#1e293b" stroke-width="1"/>'
+        f'<text x="{pad_l - 8}" y="{_py(y) + 4:.1f}" fill="#94a3b8" font-size="9.5" text-anchor="end">{int(y * 100)}%</text>'
+        for y in (0.0, 0.25, 0.5, 0.75, 1.0)
+    )
+    xticks_svg = "".join(
+        f'<text x="{_px(p["threshold"]):.1f}" y="{height - 12}" fill="#94a3b8" font-size="9.5" text-anchor="middle">{p["threshold"]:.2f}</text>'
+        for idx, p in enumerate(sweep_points)
+        if idx % 2 == 0 or idx == len(sweep_points) - 1
+    )
+
+    series = (
+        ("answerable_retained", "#2dd4bf", ""),
+        ("true_refusal_rate", "#f59e0b", ""),
+        ("harmonic_f1", "#c084fc", ' stroke-dasharray="5 4"'),
+    )
+    paths_svg: list[str] = []
+    for key, col, extra in series:
+        pts = " ".join(
+            f"{_px(float(p['threshold'])):.1f},{_py(float(p[key])):.1f}"
+            for p in sweep_points
+        )
+        paths_svg.append(
+            f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2.4"{extra}/>'
+        )
+        for p in sweep_points:
+            paths_svg.append(
+                f'<circle cx="{_px(float(p["threshold"])):.1f}" cy="{_py(float(p[key])):.1f}" r="3" fill="{col}">'
+                f"<title>Threshold {p['threshold']:.2f} | {key}: {p[key]:.1%}</title></circle>"
+            )
+
+    cx = _px(active_threshold)
+    nearest = min(
+        sweep_points, key=lambda p: abs(float(p["threshold"]) - active_threshold)
+    )
+    cursor_svg = (
+        f'<line x1="{cx:.1f}" y1="{pad_t}" x2="{cx:.1f}" y2="{pad_t + plot_h}" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="4 3"/>'
+        f'<text x="{min(width - 150, cx + 6):.1f}" y="{pad_t + 14}" fill="#38bdf8" font-size="10" font-weight="bold">'
+        f"cutoff={active_threshold:.2f} (F1={nearest['harmonic_f1']:.0%})</text>"
+    )
+
+    svg = _svg_frame(
+        width,
+        height,
+        f"{grid_svg}{xticks_svg}{''.join(paths_svg)}{cursor_svg}",
+    )
+    return _card_shell(
+        "🛡️ Abstention Cutoff Sweep: Answerable Retention vs. Out-of-Corpus Refusal",
+        '<span style="color:#2dd4bf;">━ Answerable Retained</span> · <span style="color:#f59e0b;">━ True Refusal Rate</span> · <span style="color:#c084fc;">┈ Balanced F1</span>',
+        svg,
+    )

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import rag_tutor as rt
 from rag_tutor.chunker import Chunk
+from rag_tutor.llm_backend import LLMGenerationResult
 
 
 class TestRAGTutor(unittest.TestCase):
@@ -465,6 +466,101 @@ class TestRAGTutor(unittest.TestCase):
                 "markdown", 0.5, True, False, 3, len(self.chunks), 0.45, True
             ),
         )
+
+    def test_evaluation_benchmark_and_visualizations(self) -> None:
+        configs = rt.default_comparison_configs()
+        reports = [
+            rt.evaluate_pipeline(cfg, store=self.store, chunks=self.chunks)
+            for cfg in configs
+        ]
+        self.assertEqual(len(reports), 4)
+        pure_vec, pure_bm25, _, prod = reports
+
+        for rep in reports:
+            for metric in (
+                rep.recall_at_k,
+                rep.mrr,
+                rep.ndcg_at_k,
+                rep.context_relevance,
+                rep.groundedness,
+                rep.answer_relevance,
+                rep.true_refusal_rate,
+                rep.false_refusal_rate,
+                rep.abstention_accuracy,
+            ):
+                self.assertGreaterEqual(metric, 0.0)
+                self.assertLessEqual(metric, 1.0)
+
+        # Production + Reranker + Abstention outperforms Pure Vector and achieves 100% abstention accuracy.
+        self.assertGreater(prod.recall_at_k, pure_vec.recall_at_k)
+        self.assertGreater(prod.context_relevance, pure_bm25.context_relevance)
+        self.assertEqual(prod.true_refusal_rate, 1.0)
+        self.assertEqual(prod.false_refusal_rate, 0.0)
+        self.assertEqual(prod.abstention_accuracy, 1.0)
+
+        # Abstention sweep produces monotonic true refusal rate and valid curve data.
+        sweep = rt.sweep_abstention_thresholds(prod)
+        self.assertGreaterEqual(len(sweep), 6)
+        self.assertEqual(sweep[0]["true_refusal_rate"], 0.0)
+        self.assertEqual(sweep[-1]["true_refusal_rate"], 1.0)
+        for prev, nxt in zip(sweep, sweep[1:]):
+            self.assertLessEqual(prev["true_refusal_rate"], nxt["true_refusal_rate"])
+            self.assertGreaterEqual(
+                prev["answerable_retained"], nxt["answerable_retained"]
+            )
+
+        # Optional LLM-as-a-Judge integration with mocked /v1/chat/completions.
+        judge_client = rt.LlamaMacOSClient()
+        with mock.patch.object(
+            judge_client,
+            "generate",
+            return_value=LLMGenerationResult(
+                content="GROUNDEDNESS 5\nRELEVANCE 4",
+                model="mock-judge",
+                backend="llama-macos",
+                latency_ms=5.0,
+            ),
+        ):
+            judged_rep = rt.evaluate_pipeline(
+                configs[-1],
+                cases=rt.DEFAULT_EVAL_BENCHMARK[:2],
+                store=self.store,
+                chunks=self.chunks,
+                llm_client=judge_client,
+                model="mock-judge",
+                run_generation=True,
+                use_llm_judge=True,
+            )
+            self.assertEqual(judged_rep.triad_mode, "llm-judge")
+            self.assertEqual(judged_rep.groundedness, 1.0)
+            self.assertEqual(judged_rep.answer_relevance, 0.75)
+
+        # SVG builders escape HTML safely and return non-empty charts.
+        xss_cfg = rt.EvalPipelineConfig(name="<script>alert(1)</script>")
+        xss_rep = rt.evaluate_pipeline(
+            xss_cfg,
+            cases=rt.DEFAULT_EVAL_BENCHMARK[:2],
+            store=self.store,
+            chunks=self.chunks,
+        )
+        lb_svg = rt.render_eval_leaderboard_svg([*reports, xss_rep])
+        self.assertIn("<svg", lb_svg)
+        self.assertNotIn("<script>", lb_svg)
+        self.assertIn("&lt;script&gt;", lb_svg)
+
+        triad_svg = rt.render_rag_triad_svg(
+            prod.context_relevance,
+            prod.groundedness,
+            prod.answer_relevance,
+            abstention_acc=prod.abstention_accuracy,
+            judge_mode="<script>bad</script>",
+        )
+        self.assertIn("<svg", triad_svg)
+        self.assertNotIn("<script>", triad_svg)
+
+        sweep_svg = rt.render_abstention_sweep_svg(sweep, active_threshold=0.38)
+        self.assertIn("<svg", sweep_svg)
+        self.assertIn("cutoff=0.38", sweep_svg)
 
 
 if __name__ == "__main__":
