@@ -5,9 +5,7 @@ from .chunker import chunk_document, load_sample_markdown_corpus
 from .duckdb_store import DuckDBVectorStore
 from .evaluator import (
     DEFAULT_EVAL_BENCHMARK,
-    EvalCase,
     EvalPipelineConfig,
-    EvalSummaryReport,
     default_comparison_configs,
     evaluate_pipeline,
     sweep_abstention_thresholds,
@@ -19,6 +17,7 @@ from .llm_backend import (
     LocalEmbeddingEngine,
     get_default_client,
     get_default_embedder,
+    resolve_embedder,
 )
 from .modular_graph_rag import (
     KnowledgeGraphStore,
@@ -63,9 +62,7 @@ __all__ = [
     "CrossEncoderReranker",
     "DEFAULT_EVAL_BENCHMARK",
     "DuckDBVectorStore",
-    "EvalCase",
     "EvalPipelineConfig",
-    "EvalSummaryReport",
     "HybridSearchEngine",
     "KnowledgeGraphStore",
     "LlamaEmbeddingEngine",
@@ -105,6 +102,7 @@ __all__ = [
     "render_rerank_slopegraph_svg",
     "render_subgraph_traversal_svg",
     "render_vector_hits_card",
+    "resolve_embedder",
     "sweep_abstention_thresholds",
     "vector_norm",
 ]
