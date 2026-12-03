@@ -35,6 +35,15 @@ def _():
     llm_client = get_default_client()
     embedder = get_default_embedder()
     ev_facts = load_ev_facts()
+
+    def quote_md(text: str) -> str:
+        return (
+            "\n".join(
+                f"> {line}" if line else ">" for line in html.escape(text).splitlines()
+            )
+            or "> "
+        )
+
     return (
         SimpleVectorDB,
         build_rag_prompt,
@@ -46,6 +55,7 @@ def _():
         llm_client,
         math,
         mo,
+        quote_md,
         render_2d_compass_svg,
         render_embedding_barcode_svg,
         render_embedding_space_2d_svg,
@@ -141,6 +151,7 @@ def _(
     llm_client,
     mo,
     model_dropdown,
+    quote_md,
     thinking_toggle,
 ):
     _q_text, _fact_context = hallucination_query_picker.value
@@ -162,18 +173,10 @@ def _(
         retrieved_context=[_fact_context],
     )
 
-    def _quote(text: str) -> str:
-        return (
-            "\n".join(
-                f"> {line}" if line else ">" for line in html.escape(text).splitlines()
-            )
-            or "> "
-        )
-
     _no_rag_card = mo.callout(
         mo.md(
             "**❌ Without RAG (Parametric Memory Only)**\n\n"
-            "*Context Injected:* `None`\n\n" + _quote(_no_rag_res.content)
+            "*Context Injected:* `None`\n\n" + quote_md(_no_rag_res.content)
         ),
         kind="warn",
     )
@@ -181,7 +184,7 @@ def _(
         mo.md(
             "**✅ With RAG (Grounded Context Injected)**\n\n"
             f"*Verified Fact:* `{html.escape(_fact_context)}`\n\n"
-            + _quote(_with_rag_res.content)
+            + quote_md(_with_rag_res.content)
         ),
         kind="success",
     )
@@ -335,6 +338,7 @@ def _(
     llm_client,
     mo,
     model_dropdown,
+    quote_md,
     render_embedding_barcode_svg,
     render_embedding_space_2d_svg,
     scratch_db,
@@ -398,13 +402,7 @@ def _(
         }
     )
 
-    _ans_quoted = (
-        "\n".join(
-            f"> {line}" if line else ">"
-            for line in html.escape(_gen.content).splitlines()
-        )
-        or "> "
-    )
+    _ans_quoted = quote_md(_gen.content)
 
     mo.vstack(
         [

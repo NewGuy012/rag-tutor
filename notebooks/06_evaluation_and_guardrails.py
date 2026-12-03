@@ -24,8 +24,6 @@ def _():
         DuckDBVectorStore,
         EvalPipelineConfig,
         HybridSearchEngine,
-        LlamaEmbeddingEngine,
-        LlamaMacOSClient,
         ModularRAGConfig,
         ModularRAGPipeline,
         build_modular_rag_mermaid,
@@ -37,6 +35,7 @@ def _():
         render_abstention_sweep_svg,
         render_eval_leaderboard_svg,
         render_rag_triad_svg,
+        resolve_embedder,
         sweep_abstention_thresholds,
     )
 
@@ -54,8 +53,6 @@ def _():
         DuckDBVectorStore,
         EvalPipelineConfig,
         HybridSearchEngine,
-        LlamaEmbeddingEngine,
-        LlamaMacOSClient,
         ModularRAGConfig,
         ModularRAGPipeline,
         base_chunks,
@@ -64,13 +61,13 @@ def _():
         default_comparison_configs,
         evaluate_pipeline,
         html,
-        load_sample_markdown_corpus,
         local_embedder,
         local_store,
         mo,
         render_abstention_sweep_svg,
         render_eval_leaderboard_svg,
         render_rag_triad_svg,
+        resolve_embedder,
         sweep_abstention_thresholds,
     )
 
@@ -114,8 +111,6 @@ def _(default_client, mo):
 def _(
     DuckDBVectorStore,
     HybridSearchEngine,
-    LlamaEmbeddingEngine,
-    LlamaMacOSClient,
     ModularRAGPipeline,
     base_chunks,
     chat_model_ctl,
@@ -128,26 +123,17 @@ def _(
     local_embedder,
     local_store,
     mo,
+    resolve_embedder,
     status_msg,
 ):
-    if embed_mode_ctl.value == "neural":
-        try:
-            _emb_client = LlamaMacOSClient(base_url=embed_url_ctl.value)
-            _probe = LlamaEmbeddingEngine(
-                client=_emb_client,
-                model=embed_model_ctl.value.strip() or "auto",
-                fallback_dim=128,
-            )
-            active_embedder = _probe
-            embed_status_msg = _probe.status_message
-        except ValueError as _exc:
-            active_embedder = local_embedder
-            embed_status_msg = (
-                f"Invalid loopback URL ({_exc}); using 128-D local hash fallback."
-            )
-    else:
-        active_embedder = local_embedder
-        embed_status_msg = (
+    active_embedder, _embed_status = resolve_embedder(
+        embed_mode_ctl.value,
+        embed_url_ctl.value,
+        model=embed_model_ctl.value,
+        local_embedder=local_embedder,
+    )
+    if embed_mode_ctl.value == "local":
+        _embed_status = (
             "Local deterministic 128-D hash + cluster embedder active "
             "(switch to Neural above if `llama-server --embedding` is running)."
         )
@@ -161,11 +147,10 @@ def _(
     else:
         active_store = local_store
 
-    active_hybrid = HybridSearchEngine(active_store)
     active_modular = ModularRAGPipeline(
         store=active_store,
         chunks=base_chunks,
-        hybrid_engine=active_hybrid,
+        hybrid_engine=HybridSearchEngine(active_store),
         llm_client=default_client,
         embed_fn=active_embedder.embed,
     )
@@ -198,7 +183,7 @@ def _(
             ),
             mo.md(
                 f"---\n**Chat Backend**: {_chat_badge} — _{html.escape(status_msg)}_\n\n"
-                f"**Embedding Backend**: {_emb_badge} — _{html.escape(embed_status_msg)}_"
+                f"**Embedding Backend**: {_emb_badge} — _{html.escape(_embed_status)}_"
             ),
             mo.hstack(
                 [chat_model_ctl, embed_mode_ctl, embed_url_ctl, embed_model_ctl],
@@ -207,14 +192,7 @@ def _(
             ),
         ]
     )
-    return (
-        active_embedder,
-        active_hybrid,
-        active_modular,
-        active_store,
-        embed_status_msg,
-        is_neural_active,
-    )
+    return active_embedder, active_modular, active_store, is_neural_active
 
 
 @app.cell
@@ -257,7 +235,7 @@ def _(
     _local_vec_hits = local_store.search_vector(_q, top_k=3)
     _bm25_hits = active_store.search_bm25(_q, top_k=3)
 
-    def _fmt_rows(hits, score_lbl: str, fmt: str) -> str:
+    def _fmt_rows(hits, fmt: str) -> str:
         return (
             "\n".join(
                 f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{r.score:{fmt}}` | `{html.escape(r.doc_source)}` > {html.escape(r.section_title).replace('|', '\\|')} |"
@@ -273,7 +251,7 @@ def _(
                 f"**🧠 Neural Vector Search (`/v1/embeddings`, {active_embedder.dim}-D)**\n\n"
                 "| Rank | Chunk | Cosine Score | Source Section |\n"
                 "| :--- | :--- | :--- | :--- |\n"
-                + _fmt_rows(_neural_hits, "Cosine", ".4f")
+                + _fmt_rows(_neural_hits, ".4f")
             ),
             kind="success",
         )
@@ -285,7 +263,7 @@ def _(
                 "`llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --port 9932`\n\n"
                 "| Rank | Chunk | BM25 Score | Source Section |\n"
                 "| :--- | :--- | :--- | :--- |\n"
-                + _fmt_rows(_bm25_hits, "BM25", ".3f")
+                + _fmt_rows(_bm25_hits, ".3f")
             ),
             kind="info",
         )
@@ -295,7 +273,7 @@ def _(
             "**🔢 Local Hash Vector Search (`LocalEmbeddingEngine`, 128-D)**\n\n"
             "| Rank | Chunk | Cosine Score | Source Section |\n"
             "| :--- | :--- | :--- | :--- |\n"
-            + _fmt_rows(_local_vec_hits, "Cosine", ".4f")
+            + _fmt_rows(_local_vec_hits, ".4f")
         ),
         kind="neutral",
     )
@@ -414,7 +392,6 @@ def _(mo):
 @app.cell
 def _(
     DEFAULT_EVAL_BENCHMARK,
-    DuckDBVectorStore,
     EvalPipelineConfig,
     active_embedder,
     active_store,
@@ -428,10 +405,9 @@ def _(
     eval_rerank_ctl,
     eval_top_k_ctl,
     evaluate_pipeline,
-    load_sample_markdown_corpus,
     sweep_abstention_thresholds,
 ):
-    baseline_reports = [
+    _baseline_reports = [
         evaluate_pipeline(
             _cfg,
             cases=DEFAULT_EVAL_BENCHMARK,
@@ -458,35 +434,19 @@ def _(
         custom_eval_cfg.chunk_strategy == "markdown"
         and custom_eval_cfg.chunk_size == 480
     )
-    if _same_index:
-        custom_eval_report = evaluate_pipeline(
-            custom_eval_cfg,
-            cases=DEFAULT_EVAL_BENCHMARK,
-            store=active_store,
-            chunks=base_chunks,
-        )
-    else:
-        _custom_chunks = load_sample_markdown_corpus(
-            strategy=custom_eval_cfg.chunk_strategy,
-            chunk_size=custom_eval_cfg.chunk_size,
-            chunk_overlap=custom_eval_cfg.chunk_overlap,
-        )
-        with DuckDBVectorStore(
-            embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
-        ) as _temp_store:
-            _temp_store.index_chunks(_custom_chunks)
-            custom_eval_report = evaluate_pipeline(
-                custom_eval_cfg,
-                cases=DEFAULT_EVAL_BENCHMARK,
-                store=_temp_store,
-                chunks=_custom_chunks,
-            )
+    custom_eval_report = evaluate_pipeline(
+        custom_eval_cfg,
+        cases=DEFAULT_EVAL_BENCHMARK,
+        store=active_store if _same_index else None,
+        chunks=base_chunks if _same_index else None,
+        embed_fn=active_embedder.embed,
+        embedding_dim=active_embedder.dim,
+    )
 
-    all_eval_reports = [*baseline_reports, custom_eval_report]
+    all_eval_reports = [*_baseline_reports, custom_eval_report]
     sweep_points = sweep_abstention_thresholds(custom_eval_report)
     return (
         all_eval_reports,
-        baseline_reports,
         custom_eval_cfg,
         custom_eval_report,
         sweep_points,
@@ -582,7 +542,6 @@ def _(
 @app.cell
 def _(
     DEFAULT_EVAL_BENCHMARK,
-    DuckDBVectorStore,
     active_embedder,
     active_store,
     all_eval_reports,
@@ -594,47 +553,28 @@ def _(
     evaluate_pipeline,
     html,
     live_triad_btn,
-    load_sample_markdown_corpus,
     mo,
     render_eval_leaderboard_svg,
     render_rag_triad_svg,
     use_llm_judge_ctl,
 ):
     if live_triad_btn.value:
-        if (
+        _same_index = (
             custom_eval_cfg.chunk_strategy == "markdown"
             and custom_eval_cfg.chunk_size == 480
-        ):
-            triad_report = evaluate_pipeline(
-                custom_eval_cfg,
-                cases=DEFAULT_EVAL_BENCHMARK,
-                store=active_store,
-                chunks=base_chunks,
-                llm_client=default_client,
-                model=chat_model_ctl.value,
-                run_generation=True,
-                use_llm_judge=use_llm_judge_ctl.value,
-            )
-        else:
-            _live_chunks = load_sample_markdown_corpus(
-                strategy=custom_eval_cfg.chunk_strategy,
-                chunk_size=custom_eval_cfg.chunk_size,
-                chunk_overlap=custom_eval_cfg.chunk_overlap,
-            )
-            with DuckDBVectorStore(
-                embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
-            ) as _live_store:
-                _live_store.index_chunks(_live_chunks)
-                triad_report = evaluate_pipeline(
-                    custom_eval_cfg,
-                    cases=DEFAULT_EVAL_BENCHMARK,
-                    store=_live_store,
-                    chunks=_live_chunks,
-                    llm_client=default_client,
-                    model=chat_model_ctl.value,
-                    run_generation=True,
-                    use_llm_judge=use_llm_judge_ctl.value,
-                )
+        )
+        triad_report = evaluate_pipeline(
+            custom_eval_cfg,
+            cases=DEFAULT_EVAL_BENCHMARK,
+            store=active_store if _same_index else None,
+            chunks=base_chunks if _same_index else None,
+            embed_fn=active_embedder.embed,
+            embedding_dim=active_embedder.dim,
+            llm_client=default_client,
+            model=chat_model_ctl.value,
+            run_generation=True,
+            use_llm_judge=use_llm_judge_ctl.value,
+        )
     else:
         triad_report = custom_eval_report
 

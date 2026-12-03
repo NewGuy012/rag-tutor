@@ -25,19 +25,18 @@ def _():
         CrossEncoderReranker,
         DuckDBVectorStore,
         HybridSearchEngine,
-        LlamaEmbeddingEngine,
-        LlamaMacOSClient,
+        ModularRAGConfig,
+        ModularRAGPipeline,
         SimpleVectorDB,
         build_rag_prompt,
         build_studio_pipeline_mermaid,
         chunk_document,
-        compute_retrieval_confidence,
-        format_abstention_response,
         get_default_client,
         get_default_embedder,
         load_sample_markdown_corpus,
         render_ab_arena_comparison_svg,
         render_chunk_timeline_svg,
+        resolve_embedder,
     )
 
     local_embedder = get_default_embedder()
@@ -50,16 +49,14 @@ def _():
         AgenticRAGPipeline,
         DuckDBVectorStore,
         HybridSearchEngine,
-        LlamaEmbeddingEngine,
-        LlamaMacOSClient,
+        ModularRAGConfig,
+        ModularRAGPipeline,
         SimpleVectorDB,
         base_corpus,
         build_rag_prompt,
         build_studio_pipeline_mermaid,
         chunk_document,
-        compute_retrieval_confidence,
         dataclasses,
-        format_abstention_response,
         html,
         llm_client,
         local_embedder,
@@ -67,6 +64,7 @@ def _():
         render_ab_arena_comparison_svg,
         render_chunk_timeline_svg,
         reranker,
+        resolve_embedder,
     )
 
 
@@ -160,8 +158,7 @@ def _(mo):
 def _(
     DuckDBVectorStore,
     HybridSearchEngine,
-    LlamaEmbeddingEngine,
-    LlamaMacOSClient,
+    ModularRAGPipeline,
     SimpleVectorDB,
     base_corpus,
     chunk_document,
@@ -170,24 +167,17 @@ def _(
     dataclasses,
     embed_backend_ctl,
     embed_url_ctl,
+    llm_client,
     local_embedder,
     render_chunk_timeline_svg,
+    reranker,
+    resolve_embedder,
 ):
-    if embed_backend_ctl.value == "neural":
-        try:
-            _emb_client = LlamaMacOSClient(base_url=embed_url_ctl.value)
-            active_embedder = LlamaEmbeddingEngine(
-                client=_emb_client, fallback_dim=128
-            )
-            embed_status_msg = active_embedder.status_message
-        except ValueError as _exc:
-            active_embedder = local_embedder
-            embed_status_msg = (
-                f"Invalid loopback URL ({_exc}); using 128-D local hash fallback."
-            )
-    else:
-        active_embedder = local_embedder
-        embed_status_msg = "Local deterministic 128-D hash + cluster embedder active."
+    active_embedder, embed_status_msg = resolve_embedder(
+        embed_backend_ctl.value,
+        embed_url_ctl.value,
+        local_embedder=local_embedder,
+    )
 
     _target_size = 450 if chunk_strategy_ctl.value == "fixed" else 480
     custom_chunks = chunk_document(
@@ -210,20 +200,26 @@ def _(
             for _i, _c in enumerate(custom_chunks)
         ),
     ]
-    if hasattr(active_embedder, "embed_batch"):
-        active_embedder.embed_batch([_c.text for _c in combined_chunks])
 
     scratch_db = SimpleVectorDB()
     scratch_db.index_chunks([_c.text for _c in combined_chunks], active_embedder.embed)
-    active_store = DuckDBVectorStore(
+    _store = DuckDBVectorStore(
         embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
     )
-    active_store.index_chunks(combined_chunks, replace=True)
-    active_hybrid = HybridSearchEngine(active_store)
+    _store.index_chunks(combined_chunks, replace=True)
+    active_hybrid = HybridSearchEngine(_store)
+    active_modular = ModularRAGPipeline(
+        store=_store,
+        chunks=combined_chunks,
+        hybrid_engine=active_hybrid,
+        reranker=reranker,
+        llm_client=llm_client,
+        embed_fn=active_embedder.embed,
+    )
     return (
         active_embedder,
         active_hybrid,
-        active_store,
+        active_modular,
         combined_chunks,
         custom_chunks,
         custom_timeline_svg,
@@ -235,22 +231,22 @@ def _(
 @app.cell
 def _(
     AgenticRAGPipeline,
+    ModularRAGConfig,
     abstention_ctl,
     active_embedder,
     active_hybrid,
+    active_modular,
     base_corpus,
     build_rag_prompt,
     build_studio_pipeline_mermaid,
     chunk_strategy_ctl,
     combined_chunks,
-    compute_retrieval_confidence,
     custom_chunks,
     custom_doc_editor,
     custom_timeline_svg,
     embed_backend_ctl,
     embed_status_msg,
     embed_url_ctl,
-    format_abstention_response,
     html,
     hybrid_alpha_ctl,
     is_online,
@@ -271,7 +267,11 @@ def _(
         return [
             (
                 f"Chunk #{c.chunk_id} ({c.doc_source} > {c.section_title})",
-                float(c.rerank_score if hasattr(c, "rerank_score") else c.rrf_score),
+                float(
+                    c.rerank_score
+                    if getattr(c, "rerank_score", None) is not None
+                    else c.combined_score
+                ),
                 c.text,
             )
             for c in items
@@ -293,8 +293,7 @@ def _(
 
     _cutoff = abstention_ctl.value
     if use_agentic_ctl.value:
-        _agent = AgenticRAGPipeline(active_hybrid, reranker, llm_client)
-        _trace = _agent.run(
+        _trace = AgenticRAGPipeline(active_hybrid, reranker, llm_client).run(
             query=studio_query_input.value,
             model=model_dropdown.value,
             enable_thinking=thinking_toggle.value,
@@ -302,65 +301,38 @@ def _(
             alpha=hybrid_alpha_ctl.value,
             abstention_threshold=_cutoff,
         )
-        _prod_abstained = _trace.abstained
-        _prod_peak_conf = _trace.peak_confidence
-        _prod_answer = _trace.final_answer
         _prod_chunks = _to_prod_chunks(_trace.final_context_chunks)
-        _prod_meta = (
-            f"Abstained (conf={_prod_peak_conf:.3f} < {_cutoff:.2f})"
-            if _prod_abstained
-            else (
-                f"Hybrid α={hybrid_alpha_ctl.value:.1f} · "
-                f"Sub-queries: {len(_trace.planned_sub_queries)} · "
-                f"Faithfulness: {_trace.faithfulness_score:.0%}"
-            )
+        _active_note = (
+            f"Sub-queries: {len(_trace.planned_sub_queries)} · "
+            f"Faithfulness: {_trace.faithfulness_score:.0%}"
         )
     else:
-        _s1 = active_hybrid.search(
-            studio_query_input.value,
-            top_k=max(10, top_k_ctl.value * 3),
-            alpha=hybrid_alpha_ctl.value,
-        )
-        _selected = (
-            reranker.rerank(studio_query_input.value, _s1, top_k=top_k_ctl.value)
-            if use_reranker_ctl.value
-            else _s1[: top_k_ctl.value]
-        )
-        _prod_peak_conf = max(
-            (
-                compute_retrieval_confidence(
-                    vector_score=getattr(_c, "vector_score", 0.0),
-                    bm25_score=getattr(_c, "bm25_score", 0.0),
-                    rerank_score=getattr(_c, "rerank_score", None),
-                    query=_query_clean,
-                    chunk_text=_c.text,
-                )
-                for _c in _selected
+        _trace = active_modular.run(
+            query=studio_query_input.value,
+            config=ModularRAGConfig(
+                expansion_mode="none",
+                enable_dense_sparse=True,
+                enable_graph=False,
+                alpha=hybrid_alpha_ctl.value,
+                use_reranker=use_reranker_ctl.value,
+                stage1_k=max(10, top_k_ctl.value * 3),
+                final_top_k=top_k_ctl.value,
+                abstention_threshold=_cutoff,
             ),
-            default=0.0,
+            model=model_dropdown.value,
+            enable_thinking=thinking_toggle.value,
         )
-        _prod_abstained = bool(_query_clean) and _cutoff > 0.0 and _prod_peak_conf < _cutoff
-        if _prod_abstained:
-            _prod_chunks = []
-            _prod_answer = format_abstention_response(
-                _query_clean, _prod_peak_conf, _cutoff
-            )
-            _prod_meta = f"Abstained (conf={_prod_peak_conf:.3f} < {_cutoff:.2f})"
-        else:
-            _prod_chunks = _to_prod_chunks(_selected)
-            _prod_sys, _prod_usr = build_rag_prompt(
-                studio_query_input.value,
-                [(txt, sc) for _, sc, txt in _prod_chunks],
-            )
-            _prod_gen = llm_client.generate(
-                system_prompt=_prod_sys,
-                user_prompt=_prod_usr,
-                model=model_dropdown.value,
-                enable_thinking=thinking_toggle.value,
-                retrieved_context=[txt for _, _, txt in _prod_chunks],
-            )
-            _prod_answer = _prod_gen.content
-            _prod_meta = f"Hybrid α={hybrid_alpha_ctl.value:.1f} · Reranker={'ON' if use_reranker_ctl.value else 'OFF'}"
+        _prod_chunks = _to_prod_chunks(_trace.final_candidates)
+        _active_note = f"Reranker={'ON' if use_reranker_ctl.value else 'OFF'}"
+
+    _prod_abstained = _trace.abstained
+    _prod_peak_conf = _trace.peak_confidence
+    _prod_answer = _trace.final_answer
+    _prod_meta = (
+        f"Abstained (conf={_prod_peak_conf:.3f} < {_cutoff:.2f})"
+        if _prod_abstained
+        else f"Hybrid α={hybrid_alpha_ctl.value:.1f} · {_active_note}"
+    )
 
     _pipeline_mermaid = mo.mermaid(
         build_studio_pipeline_mermaid(
