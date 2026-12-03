@@ -171,7 +171,7 @@ Chunk #2:                                              [================ Chunk #
 | :--- | :--- | :--- | :--- |
 | **Line / Sentence Split** | 1 chunk per line or sentence | FAQs, CSV rows, `ev-facts.txt` | Loses multi-sentence explanations |
 | **Fixed-Character Window + Overlap** | Slices every $N$ characters with $M$ characters of sliding overlap | Unstructured plain text, transcripts | Can cut tables or code blocks in half |
-| **Markdown / Section-Aware** | Splits on `#`, `##`, `###` headings first; subdivides long sections with overlap | Technical docs, wikis, runbooks | Requires structured headings |
+| **Markdown / Section-Aware** | Splits on `#`, `##`, `###` headings (ignoring `#` inside code fences) first; subdivides long sections with overlap | Technical docs, wikis, runbooks | Requires structured headings |
 
 > **Beginner Rule of Thumb**: Start with **Markdown Section-Aware chunking**, a max chunk size of **300–500 characters (or ~150–300 tokens)**, and a **15%–20% sliding overlap** so context across boundaries is preserved.
 
@@ -204,7 +204,7 @@ ORDER BY vector_score DESC
 LIMIT 5;
 ```
 
-*(Explore this interactively in [`notebooks/02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py). The SQL playground in [`DuckDBVectorStore`](../src/rag_tutor/duckdb_store.py) disables extension auto-install/autoload and `enable_external_access` before locking configuration, and uses DuckDB's `extract_statements` parser to enforce single read-only `SELECT` queries.)*
+*(Explore this interactively in [`notebooks/02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py). [`DuckDBVectorStore`](../src/rag_tutor/duckdb_store.py) locks DuckDB security flags at `connect()` time—disabling extension auto-install/autoload, community extensions, persistent secrets, and external access—runs `index_chunks` atomically in a transaction, and uses DuckDB's `extract_statements` parser plus function checks to enforce single read-only `SELECT` queries.)*
 
 ---
 
@@ -291,7 +291,7 @@ sequenceDiagram
 - **Fast Non-Thinking RAG Mode vs. Thinking Mode**:
   `src/rag_tutor/llm_backend.py` supports toggling `reasoning_effort="none"` and `chat_template_kwargs={"enable_thinking": False}` so standard RAG queries answer rapidly, while allowing full reasoning when desired.
 - **Loopback-Only, Prompt Isolation & Graph Filtering**:
-  `LlamaMacOSClient` restricts URLs to validated loopback hosts without redirects or proxy env overrides, `build_rag_prompt` neutralizes embedded `<context>` tags while isolating chunks inside `<context>` delimiters to mitigate indirect prompt injection, and `ModularRAGPipeline` applies SQL metadata filters to Knowledge Graph triples as well as vector/BM25 chunks.
+  `LlamaMacOSClient` restricts URLs and API paths to validated loopback hosts without redirects, traversal, or proxy env overrides; `sanitize_prompt_tags` neutralizes embedded `<context>` and `<answer>` tags in both `build_rag_prompt` and the LLM Triad judge to mitigate indirect prompt injection; `LlamaEmbeddingEngine` avoids caching transient fallback vectors; and `ModularRAGPipeline` applies SQL metadata filters to Knowledge Graph triples as well as vector/BM25 chunks.
 - **Zero-Friction Offline Fallback**:
   If `Llama.app` is closed or loading weights, `RAG Tutor` automatically falls back to a built-in deterministic context synthesizer so every slider, SQL query, hybrid fusion, and reranking step in the Marimo notebooks continues working without interruption.
 - **Optional Neural `/v1/embeddings` Engine**:

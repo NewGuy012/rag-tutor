@@ -136,7 +136,7 @@ rag-tutor/
 ├── src/
 │   └── rag_tutor/
 │       ├── llm_backend.py         # llama.cpp / Llama.app client (:9931/v1) + /v1/embeddings + local hash
-│       ├── scratch_rag.py         # Pure-Python cosine similarity, confidence & abstention helpers
+│       ├── scratch_rag.py         # Pure-Python cosine similarity, text/vector helpers & guardrails
 │       ├── chunker.py             # Fixed-window, Markdown chunkers & corpus loader
 │       ├── duckdb_store.py        # DuckDB FLOAT[N] vector + Okapi BM25 + SQL filters
 │       ├── hybrid_search.py       # RRF-K60 & Min-Max Convex Combination fusion engine
