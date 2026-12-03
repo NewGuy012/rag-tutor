@@ -5,6 +5,7 @@ from .chunker import chunk_document, load_sample_markdown_corpus
 from .duckdb_store import DuckDBVectorStore
 from .hybrid_search import HybridSearchEngine
 from .llm_backend import (
+    LlamaEmbeddingEngine,
     LlamaMacOSClient,
     LocalEmbeddingEngine,
     get_default_client,
@@ -49,6 +50,7 @@ __all__ = [
     "DuckDBVectorStore",
     "HybridSearchEngine",
     "KnowledgeGraphStore",
+    "LlamaEmbeddingEngine",
     "LlamaMacOSClient",
     "LocalEmbeddingEngine",
     "ModularRAGConfig",

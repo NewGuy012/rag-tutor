@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -303,6 +304,88 @@ class TestRAGTutor(unittest.TestCase):
                 model="educational-fallback",
             )
             self.assertGreaterEqual(len(res32.final_candidates), 1)
+
+    def test_neural_embeddings_client_and_fallback(self) -> None:
+        offline_client = rt.LlamaMacOSClient(base_url="http://127.0.0.1:9931")
+        with mock.patch.object(
+            offline_client,
+            "check_health",
+            return_value=(False, [], "offline"),
+        ):
+            fallback_engine = rt.LlamaEmbeddingEngine(
+                client=offline_client, fallback_dim=128
+            )
+            self.assertFalse(fallback_engine.is_neural)
+            self.assertEqual(fallback_engine.backend_name, "local-hash")
+            self.assertEqual(fallback_engine.dim, 128)
+            self.assertEqual(
+                fallback_engine.embed("DuckDB vectors"),
+                self.embedder.embed("DuckDB vectors"),
+            )
+
+        with self.assertRaises(ValueError):
+            offline_client.embed_texts(["hello"], model="educational-fallback")
+
+        # Mocked online /v1/embeddings returning unnormalized 64-D vectors.
+        online_client = rt.LlamaMacOSClient(base_url="http://localhost:9931")
+        calls: list[list[str]] = []
+
+        def fake_request(path: str, timeout: float, payload=None):
+            if path == "/v1/models":
+                return {"data": [{"id": "nomic-embed-text"}]}
+            if path == "/v1/embeddings":
+                assert payload is not None
+                inputs = list(payload["input"])
+                calls.append(inputs)
+                # Return reversed order with explicit index to verify sorting & normalization.
+                data = []
+                for idx, txt in reversed(list(enumerate(inputs))):
+                    vec = [0.0] * 64
+                    for tok in txt.lower().split():
+                        vec[sum(ord(c) for c in tok) % 64] += 3.0
+                    if sum(vec) == 0.0:
+                        vec[0] = 2.0
+                    data.append({"index": idx, "embedding": vec})
+                return {"data": data}
+            raise AssertionError(f"Unexpected path: {path}")
+
+        with mock.patch.object(online_client, "_request_json", side_effect=fake_request):
+            neural = rt.LlamaEmbeddingEngine(client=online_client)
+            self.assertTrue(neural.is_neural)
+            self.assertEqual(neural.backend_name, "neural")
+            self.assertEqual(neural.dim, 64)
+            probe_calls = len(calls)
+
+            # Caching avoids duplicate HTTP calls on repeated inputs, and DuckDB batches index_chunks.
+            with rt.DuckDBVectorStore(
+                embedding_dim=neural.dim, embed_fn=neural.embed
+            ) as store64:
+                inserted = store64.index_chunks(self.chunks[:6])
+                self.assertEqual(inserted, 6)
+                self.assertEqual(len(calls), probe_calls + 1)
+                hits = store64.search_vector("DuckDB vectors", top_k=2)
+                self.assertEqual(len(hits), 2)
+                # Repeating same query hits the in-memory cache (no new HTTP call).
+                calls_before = len(calls)
+                v1 = neural.embed("DuckDB vectors")
+                v2 = neural.embed("DuckDB vectors")
+                self.assertEqual(v1, v2)
+                self.assertAlmostEqual(rt.vector_norm(v1), 1.0, places=5)
+                self.assertEqual(len(calls), calls_before)
+
+        # Bad dimensions from /v1/embeddings trigger safe fallback during init.
+        with mock.patch.object(
+            online_client,
+            "_request_json",
+            side_effect=lambda path, timeout, payload=None: (
+                {"data": [{"id": "chat-only"}]}
+                if path == "/v1/models"
+                else {"data": [{"index": 0, "embedding": ["bad"]}]}
+            ),
+        ):
+            bad_engine = rt.LlamaEmbeddingEngine(client=online_client, fallback_dim=128)
+            self.assertFalse(bad_engine.is_neural)
+            self.assertEqual(bad_engine.dim, 128)
 
 
 if __name__ == "__main__":

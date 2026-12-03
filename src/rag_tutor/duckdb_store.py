@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -42,6 +42,7 @@ class DuckDBVectorStore:
         db_path: str = ":memory:",
         embedding_dim: int = 128,
         embed_fn: Callable[[str], list[float]] | None = None,
+        embed_batch_fn: Callable[[Sequence[str]], list[list[float]]] | None = None,
     ) -> None:
         self.db_path = db_path
         self.embedding_dim = int(embedding_dim)
@@ -50,6 +51,12 @@ class DuckDBVectorStore:
                 f"Invalid embedding_dim {self.embedding_dim}; must be in 1..4096."
             )
         self.embed_fn = embed_fn or get_default_embedder().embed
+        if embed_batch_fn is not None:
+            self.embed_batch_fn = embed_batch_fn
+        else:
+            owner = getattr(self.embed_fn, "__self__", None)
+            batch_attr = getattr(owner, "embed_batch", None)
+            self.embed_batch_fn = batch_attr if callable(batch_attr) else None
         self.conn = duckdb.connect(db_path)
         self._init_schema()
 
@@ -110,24 +117,38 @@ class DuckDBVectorStore:
         if replace:
             self.clear()
 
-        rows: list[tuple[int, str, str, str, int, str, int, list[float]]] = []
+        valid: list[tuple[Chunk, str]] = []
         for ch in chunks:
             cleaned = ch.text.strip()
-            if len(cleaned) < MIN_CHUNK_CHARS:
-                continue
-            vec = self._validate_vec(self.embed_fn(cleaned))
-            rows.append(
-                (
-                    ch.chunk_id,
-                    ch.doc_source,
-                    ch.section_title,
-                    cleaned,
-                    len(cleaned),
-                    ch.department,
-                    int(ch.updated_year),
-                    vec,
-                )
+            if len(cleaned) >= MIN_CHUNK_CHARS:
+                valid.append((ch, cleaned))
+
+        rows: list[tuple[int, str, str, str, int, str, int, list[float]]] = []
+        if valid:
+            texts = [cleaned for _, cleaned in valid]
+            vectors = (
+                self.embed_batch_fn(texts)
+                if self.embed_batch_fn is not None
+                else [self.embed_fn(t) for t in texts]
             )
+            if len(vectors) != len(valid):
+                raise ValueError(
+                    f"Batch embedder returned {len(vectors)} vectors for {len(valid)} chunks."
+                )
+            for (ch, cleaned), raw_vec in zip(valid, vectors):
+                vec = self._validate_vec(raw_vec)
+                rows.append(
+                    (
+                        ch.chunk_id,
+                        ch.doc_source,
+                        ch.section_title,
+                        cleaned,
+                        len(cleaned),
+                        ch.department,
+                        int(ch.updated_year),
+                        vec,
+                    )
+                )
 
         if rows:
             self.conn.executemany(

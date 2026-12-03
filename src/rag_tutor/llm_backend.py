@@ -11,6 +11,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -682,6 +683,130 @@ class LlamaMacOSClient:
                 ),
             )
 
+    def _resolve_model(self, model: str | None) -> str | None:
+        if model == "educational-fallback":
+            return None
+        if model and model != "auto":
+            return model
+        online, models, _ = self.check_health()
+        return models[0] if (online and models) else None
+
+    @staticmethod
+    def _normalize_embedding(raw_vec: Any) -> list[float]:
+        if not isinstance(raw_vec, list) or not (1 <= len(raw_vec) <= 4096):
+            raise ValueError("Invalid embedding vector dimensions in response.")
+        floats: list[float] = []
+        for val in raw_vec:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise TypeError("Embedding vector contains non-numeric entries.")
+            fval = float(val)
+            if not math.isfinite(fval):
+                raise ValueError("Embedding vector contains non-finite values.")
+            floats.append(fval)
+        norm = vector_norm(floats)
+        return [round(x / norm, 6) for x in floats] if norm > 0.0 else [0.0] * len(floats)
+
+    def embed_texts(
+        self,
+        texts: Sequence[str],
+        model: str | None = None,
+        batch_size: int = 16,
+    ) -> list[list[float]]:
+        """Query `POST /v1/embeddings` on the local OpenAI-compatible server."""
+        if model == "educational-fallback":
+            raise ValueError("Cannot query /v1/embeddings in educational-fallback mode.")
+        if not texts:
+            return []
+
+        cleaned = [t.strip() for t in texts]
+        non_empty_indices = [idx for idx, txt in enumerate(cleaned) if txt]
+        if not non_empty_indices:
+            raise ValueError("Cannot embed blank-only inputs without a known dimension.")
+
+        selected_model = self._resolve_model(model)
+        step = max(1, min(32, int(batch_size)))
+        vectors_by_idx: dict[int, list[float]] = {}
+        expected_dim: int | None = None
+
+        for offset in range(0, len(non_empty_indices), step):
+            batch_indices = non_empty_indices[offset : offset + step]
+            batch_inputs = [cleaned[i] for i in batch_indices]
+            body: dict[str, Any] = {"input": batch_inputs}
+            if selected_model:
+                body["model"] = selected_model
+            resp_json = self._request_json(
+                "/v1/embeddings",
+                timeout=self.timeout_seconds,
+                payload=body,
+            )
+            data = resp_json.get("data")
+            if not isinstance(data, list) or len(data) != len(batch_inputs):
+                raise ValueError("Unexpected /v1/embeddings response payload length.")
+
+            ordered = sorted(
+                enumerate(data),
+                key=lambda pair: (
+                    int(pair[1]["index"])
+                    if isinstance(pair[1], dict) and isinstance(pair[1].get("index"), int)
+                    else pair[0]
+                ),
+            )
+            for pos, (_, item) in enumerate(ordered):
+                if not isinstance(item, dict):
+                    raise TypeError("Expected object entry in /v1/embeddings data.")
+                norm_vec = self._normalize_embedding(item.get("embedding"))
+                if expected_dim is None:
+                    expected_dim = len(norm_vec)
+                elif len(norm_vec) != expected_dim:
+                    raise ValueError(
+                        f"Inconsistent embedding dimensions: {expected_dim} vs {len(norm_vec)}"
+                    )
+                vectors_by_idx[batch_indices[pos]] = norm_vec
+
+        assert expected_dim is not None
+        zero_vec = [0.0] * expected_dim
+        return [vectors_by_idx.get(i, zero_vec) for i in range(len(cleaned))]
+
+    def check_embeddings(
+        self, model: str | None = None
+    ) -> tuple[bool, int, str]:
+        """Probe `POST /v1/embeddings` to check availability and vector dimension."""
+        if model == "educational-fallback":
+            return (
+                False,
+                0,
+                "Offline educational mode selected; using 128-D local hash embeddings.",
+            )
+        online, models, health_msg = self.check_health()
+        if not online:
+            return (
+                False,
+                0,
+                f"Neural embeddings unavailable ({health_msg})",
+            )
+        probe_model = model if (model and model != "auto") else (models[0] if models else None)
+        try:
+            vecs = self.embed_texts(
+                ["RAG Tutor embedding dimension probe"],
+                model=probe_model,
+            )
+            dim = len(vecs[0])
+            return (
+                True,
+                dim,
+                f"Connected to {self.base_url}/v1/embeddings ({dim}-D neural vectors)",
+            )
+        except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
+            return (
+                False,
+                0,
+                (
+                    f"/v1/embeddings unavailable at {self.base_url} ({exc.__class__.__name__}: {exc}). "
+                    "Start llama-server with `--embedding` (or load an embedding GGUF) for neural vectors; "
+                    "using 128-D local hash fallback."
+                ),
+            )
+
     def generate(
         self,
         system_prompt: str,
@@ -694,53 +819,48 @@ class LlamaMacOSClient:
     ) -> LLMGenerationResult:
         """Send a chat completion request to Llama.app with offline fallback."""
         t0 = time.perf_counter()
-        selected_model = model
+        selected_model = self._resolve_model(model)
 
-        if selected_model != "educational-fallback":
-            if not selected_model or selected_model == "auto":
-                online, models, _ = self.check_health()
-                selected_model = models[0] if (online and models) else None
-
-            if selected_model:
-                body: dict[str, Any] = {
-                    "model": selected_model,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    "temperature": max(0.0, float(temperature)),
-                    "max_tokens": max(1, int(max_tokens)),
-                    "stream": False,
-                }
-                if not enable_thinking:
-                    body["reasoning_effort"] = "none"
-                    body["chat_template_kwargs"] = {"enable_thinking": False}
-                try:
-                    resp_json = self._request_json(
-                        "/v1/chat/completions",
-                        timeout=self.timeout_seconds,
-                        payload=body,
+        if selected_model:
+            body: dict[str, Any] = {
+                "model": selected_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": max(0.0, float(temperature)),
+                "max_tokens": max(1, int(max_tokens)),
+                "stream": False,
+            }
+            if not enable_thinking:
+                body["reasoning_effort"] = "none"
+                body["chat_template_kwargs"] = {"enable_thinking": False}
+            try:
+                resp_json = self._request_json(
+                    "/v1/chat/completions",
+                    timeout=self.timeout_seconds,
+                    payload=body,
+                )
+                choices = resp_json.get("choices")
+                if (
+                    isinstance(choices, list)
+                    and choices
+                    and isinstance(choices[0], dict)
+                ):
+                    msg = choices[0].get("message")
+                    content = (
+                        str(msg.get("content") or "").strip()
+                        if isinstance(msg, dict)
+                        else ""
                     )
-                    choices = resp_json.get("choices")
-                    if (
-                        isinstance(choices, list)
-                        and choices
-                        and isinstance(choices[0], dict)
-                    ):
-                        msg = choices[0].get("message")
-                        content = (
-                            str(msg.get("content") or "").strip()
-                            if isinstance(msg, dict)
-                            else ""
-                        )
-                        return LLMGenerationResult(
-                            content=content,
-                            model=selected_model,
-                            backend="llama-macos",
-                            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-                        )
-                except OSError, http.client.HTTPException, TypeError, ValueError:
-                    pass
+                    return LLMGenerationResult(
+                        content=content,
+                        model=selected_model,
+                        backend="llama-macos",
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    )
+            except (OSError, http.client.HTTPException, TypeError, ValueError):
+                pass
 
         fallback_text = self._synthesize_educational_response(
             user_prompt=user_prompt,
@@ -789,6 +909,69 @@ class LlamaMacOSClient:
             "Based strictly on the retrieved context provided in the prompt:\n\n"
             + "\n".join(bullet_lines)
         )
+
+
+class LlamaEmbeddingEngine:
+    """OpenAI-compatible `/v1/embeddings` engine with caching and local fallback."""
+
+    def __init__(
+        self,
+        client: LlamaMacOSClient | None = None,
+        model: str | None = None,
+        fallback_dim: int = 128,
+    ) -> None:
+        self.client = client or get_default_client()
+        self.model = model
+        self._fallback = LocalEmbeddingEngine(dim=fallback_dim)
+        self._cache: dict[str, list[float]] = {}
+        ok, detected_dim, msg = self.client.check_embeddings(model=model)
+        self.is_neural = ok
+        self.dim = detected_dim if ok else self._fallback.dim
+        self.status_message = msg
+
+    @property
+    def backend_name(self) -> str:
+        return "neural" if self.is_neural else "local-hash"
+
+    def _fallback_embed(self, text: str) -> list[float]:
+        if self.dim == self._fallback.dim:
+            return self._fallback.embed(text)
+        if self.dim >= 32:
+            return LocalEmbeddingEngine(dim=self.dim).embed(text)
+        sliced = self._fallback.embed(text)[: self.dim]
+        return LlamaMacOSClient._normalize_embedding(sliced)
+
+    def embed(self, text: str) -> list[float]:
+        """Compute or retrieve from cache a unit-normalized vector of length `self.dim`."""
+        cleaned = text.strip()
+        if not cleaned:
+            return [0.0] * self.dim
+        return self.embed_batch([cleaned])[0]
+
+    def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        """Embed multiple texts in batches, caching every unique non-empty input."""
+        cleaned = [t.strip() for t in texts]
+        missing = list(
+            dict.fromkeys(txt for txt in cleaned if txt and txt not in self._cache)
+        )
+        if missing:
+            if self.is_neural:
+                try:
+                    vecs = self.client.embed_texts(missing, model=self.model)
+                    for txt, vec in zip(missing, vecs):
+                        self._cache[txt] = vec
+                except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
+                    self.status_message = (
+                        f"Neural /v1/embeddings runtime fallback ({exc.__class__.__name__}: {exc})."
+                    )
+                    for txt in missing:
+                        self._cache[txt] = self._fallback_embed(txt)
+            else:
+                for txt in missing:
+                    self._cache[txt] = self._fallback_embed(txt)
+
+        zero_vec = [0.0] * self.dim
+        return [self._cache[txt] if txt else list(zero_vec) for txt in cleaned]
 
 
 @functools.lru_cache(maxsize=1)
