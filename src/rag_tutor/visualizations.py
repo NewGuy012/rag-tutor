@@ -12,19 +12,21 @@ from .chunker import Chunk, extract_markdown_headings
 from .duckdb_store import DuckDBChunkRecord
 from .evaluator import EvalSummaryReport
 from .hybrid_search import HybridSearchResult
-from .llm_backend import (
-    SEMANTIC_CLUSTERS,
-    embedding_band_bounds,
-    split_sentences,
-    tokenize,
-)
+from .llm_backend import SEMANTIC_CLUSTERS, embedding_band_bounds
 from .modular_graph_rag import (
     GraphSearchResult,
     ModularRAGConfig,
     QueryExpansionResult,
 )
 from .reranker import RerankedCandidate
-from .scratch_rag import cosine_similarity, dot_product, vector_norm
+from .scratch_rag import (
+    clamp,
+    cosine_similarity,
+    dot_product,
+    split_sentences,
+    tokenize,
+    vector_norm,
+)
 
 
 def _esc(text: str) -> str:
@@ -32,8 +34,8 @@ def _esc(text: str) -> str:
     return html.escape(str(text), quote=True)
 
 
-def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
-    return max(lo, min(hi, val))
+def _pct(val: float, lo: float = 0.0) -> float:
+    return clamp(val, lo, 100.0)
 
 
 def _trunc(text: str, max_len: int, ellipsis: str = "..") -> str:
@@ -215,7 +217,7 @@ def render_2d_compass_svg(
     elif cos_val >= -0.25:
         verdict, verdict_color = "⚪ Near-Orthogonal (~90° Unrelated)", "#94a3b8"
     else:
-        verdict, verdict_color = "🔴 Opposite Semantic Direction (< 0)", "#f87171"
+        verdict, verdict_color = "🔴 Opposite Semantic Direction (&lt; 0)", "#f87171"
 
     gauges = "".join(
         _metric_row(
@@ -232,7 +234,7 @@ def render_2d_compass_svg(
                 "<strong>Cosine Similarity</strong> (Angle-only, scale-invariant)",
                 f"{cos_val:+.4f} (θ = {angle_deg:.1f}°)",
                 "#2dd4bf",
-                _clamp((cos_val + 1.0) * 50.0),
+                _pct((cos_val + 1.0) * 50.0),
                 "linear-gradient(90deg,#f43f5e,#eab308,#2dd4bf)",
                 True,
             ),
@@ -240,7 +242,7 @@ def render_2d_compass_svg(
                 "<strong>Raw Dot Product (A · B)</strong> (Sensitive to vector length)",
                 f"{dot_val:+.4f}",
                 "#f59e0b",
-                _clamp((_clamp(dot_val, -2.0, 2.0) + 2.0) * 25.0),
+                _pct((clamp(dot_val, -2.0, 2.0) + 2.0) * 25.0),
                 "#f59e0b",
                 False,
             ),
@@ -248,7 +250,7 @@ def render_2d_compass_svg(
                 "<strong>Euclidean Distance ‖A − B‖</strong> (Tip-to-tip distance)",
                 f"dist = {euclid_dist:.3f} (sim = {euclid_sim:.3f})",
                 "#c084fc",
-                _clamp(euclid_sim * 100.0),
+                _pct(euclid_sim * 100.0),
                 "#c084fc",
                 False,
             ),
@@ -662,7 +664,7 @@ def render_vector_hits_card(hits: Sequence[DuckDBChunkRecord], top_k: int) -> st
             f'<span style="color:#f8fafc;font-family:monospace;"><strong>#{idx + 1}</strong> · '
             f"<code>{_esc(r.doc_source)}</code> &gt; <strong>{_esc(r.section_title)}</strong> (Chunk #{r.chunk_id})</span>",
             f'<span style="color:#2dd4bf;font-family:monospace;font-weight:700;">vector_score = {r.score:.4f}</span>',
-            _clamp(r.score * 100.0, lo=5.0),
+            _pct(r.score * 100.0, lo=5.0),
             "linear-gradient(90deg,#0284c7,#2dd4bf)",
             boxed=True,
             sub_html=f'<div style="font-size:12px;color:#94a3b8;font-family:ui-monospace,monospace;margin-top:5px;">'
@@ -935,7 +937,7 @@ def render_faithfulness_audit_svg(trace: AgenticTrace) -> str:
             _metric_row(
                 f'<span style="color:#e2e8f0;flex:1;"><strong>Claim #{idx + 1}:</strong> {_esc(v.claim)}</span>',
                 badge,
-                _clamp(v.confidence * 100.0, lo=4.0),
+                _pct(v.confidence * 100.0, lo=4.0),
                 "#2dd4bf" if v.is_grounded else "#f43f5e",
                 bar_h=7,
                 marker_pct=35.0,
@@ -949,6 +951,27 @@ def render_faithfulness_audit_svg(trace: AgenticTrace) -> str:
         "".join(rows_html),
         margin="8px 0 0 0",
     )
+
+
+def _append_abstention_tail(
+    lines: list[str],
+    upstream: str,
+    threshold: float,
+    abstained: bool,
+    llm_label: str,
+) -> bool:
+    """Append confidence gate + abstention/LLM branches; return True if abstained."""
+    if threshold > 0.0:
+        lines.append(f'    {upstream} --> Gate{{"Confidence >= {threshold:.2f}?"}}')
+        if abstained:
+            lines.append(
+                '    Gate -->|"Below Cutoff"| Abstain["🛑 Abstained (Insufficient Evidence)"]'
+            )
+            return True
+        lines.append(f'    Gate -->|"Pass"| LLM["{llm_label}"]')
+    else:
+        lines.append(f'    {upstream} --> LLM["{llm_label}"]')
+    return False
 
 
 def build_studio_pipeline_mermaid(
@@ -993,19 +1016,10 @@ def build_studio_pipeline_mermaid(
         "    DB --> Hybrid",
         f"    Hybrid --> {rerank_node}",
     ]
-    if abstention_threshold > 0.0:
-        lines.append(
-            f'    Rerank --> Gate{{"Confidence >= {abstention_threshold:.2f}?"}}'
-        )
-        if abstained:
-            lines.append(
-                '    Gate -->|"Below Cutoff"| Abstain["🛑 Abstained (Insufficient Evidence)"]'
-            )
-            return "\n".join(lines)
-        lines.append('    Gate -->|"Pass"| LLM["Llama.app Synthesis"]')
-    else:
-        lines.append('    Rerank --> LLM["Llama.app Synthesis"]')
-    lines.append(f"    LLM --> {verify_node}")
+    if not _append_abstention_tail(
+        lines, "Rerank", abstention_threshold, abstained, "Llama.app Synthesis"
+    ):
+        lines.append(f"    LLM --> {verify_node}")
     return "\n".join(lines)
 
 
@@ -1031,7 +1045,7 @@ def render_ab_arena_comparison_svg(
     items_a = [
         (
             _trunc(txt.replace("\n", " "), 68, "..."),
-            _clamp(sc * 100.0, lo=5.0),
+            _pct(sc * 100.0, lo=5.0),
             f"cos={sc:.3f}",
         )
         for txt, sc in baseline_hits
@@ -1039,7 +1053,7 @@ def render_ab_arena_comparison_svg(
     items_b = [
         (
             _trunc(lbl, 54),
-            _clamp((sc * 100.0) if sc > 0.05 else (sc * 3200.0), lo=8.0),
+            _pct((sc * 100.0) if sc > 0.05 else (sc * 3200.0), lo=8.0),
             f"score={sc:.3f}",
         )
         for lbl, sc, _ in prod_chunks
@@ -1272,18 +1286,13 @@ def build_modular_rag_mermaid(
             f'    Fuse --> Rerank["Reranker Bypassed (Top-{config.final_top_k})"]'
         )
 
-    if config.abstention_threshold > 0.0:
-        lines.append(
-            f'    Rerank --> Gate{{"Confidence >= {config.abstention_threshold:.2f}?"}}'
-        )
-        if abstained:
-            lines.append(
-                '    Gate -->|"Below Cutoff"| Abstain["🛑 Abstained (Insufficient Evidence)"]'
-            )
-            return "\n".join(lines)
-        lines.append('    Gate -->|"Pass"| LLM["Grounded LLM Synthesis (Llama.app)"]')
-    else:
-        lines.append('    Rerank --> LLM["Grounded LLM Synthesis (Llama.app)"]')
+    _append_abstention_tail(
+        lines,
+        "Rerank",
+        config.abstention_threshold,
+        abstained,
+        "Grounded LLM Synthesis (Llama.app)",
+    )
     return "\n".join(lines)
 
 
@@ -1326,7 +1335,7 @@ def render_eval_leaderboard_svg(reports: Sequence[EvalSummaryReport]) -> str:
         for m_idx, (m_lbl, attr, color) in enumerate(metrics):
             val = float(getattr(rep, attr))
             my = y0 + m_idx * 14
-            fill_w = max(2.0, _clamp(val * 100.0) / 100.0 * bar_w)
+            fill_w = max(2.0, _pct(val * 100.0) / 100.0 * bar_w)
             rows_svg.append(
                 f'<g><text x="{x_bar - 8}" y="{my + 9}" fill="#cbd5e1" font-size="9" text-anchor="end">{m_lbl}</text>'
                 f'<rect x="{x_bar}" y="{my + 1}" width="{bar_w}" height="9" rx="3" fill="#1e293b"/>'
@@ -1339,7 +1348,7 @@ def render_eval_leaderboard_svg(reports: Sequence[EvalSummaryReport]) -> str:
         width,
         height,
         f'<text x="{x_lbl}" y="16" fill="#94a3b8" font-size="10" font-weight="bold">CONFIGURATION</text>'
-        f'<text x="{x_bar}" y="16" fill="#94a3b8" font-size="10" font-weight="bold">RETRIEVAL & GUARDRAIL SCORES (0% → 100%)</text>'
+        f'<text x="{x_bar}" y="16" fill="#94a3b8" font-size="10" font-weight="bold">RETRIEVAL &amp; GUARDRAIL SCORES (0% → 100%)</text>'
         f"{''.join(rows_svg)}",
     )
     return _card_shell(
@@ -1379,13 +1388,14 @@ def render_rag_triad_svg(
         for x1, y1, x2, y2, lx, ly, lbl, val, col in edges
     )
 
-    nodes_svg = (
-        f'<rect x="{qx - 58}" y="{qy - 16}" width="116" height="32" rx="8" fill="#0c4a6e" stroke="#38bdf8" stroke-width="1.8"/>'
-        f'<text x="{qx}" y="{qy + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">User Query</text>'
-        f'<rect x="{cx - 66}" y="{cy - 16}" width="132" height="32" rx="8" fill="#134e4a" stroke="#2dd4bf" stroke-width="1.8"/>'
-        f'<text x="{cx}" y="{cy + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">Retrieved Context</text>'
-        f'<rect x="{ax - 66}" y="{ay - 16}" width="132" height="32" rx="8" fill="#3b0764" stroke="#c084fc" stroke-width="1.8"/>'
-        f'<text x="{ax}" y="{ay + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">Generated Answer</text>'
+    nodes_svg = "".join(
+        f'<rect x="{nx - nw / 2:.0f}" y="{ny - 16}" width="{nw}" height="32" rx="8" fill="{bg}" stroke="{bd}" stroke-width="1.8"/>'
+        f'<text x="{nx}" y="{ny + 4}" fill="#f8fafc" font-size="11" font-weight="bold" text-anchor="middle">{lbl}</text>'
+        for nx, ny, nw, bg, bd, lbl in (
+            (qx, qy, 116, "#0c4a6e", "#38bdf8", "User Query"),
+            (cx, cy, 132, "#134e4a", "#2dd4bf", "Retrieved Context"),
+            (ax, ay, 132, "#3b0764", "#c084fc", "Generated Answer"),
+        )
     )
 
     triad_avg = (context_rel + groundedness + answer_rel) / 3.0
@@ -1394,15 +1404,20 @@ def render_rag_triad_svg(
         if abstention_acc is not None
         else ""
     )
+    stat_lines = "".join(
+        f'<text x="458" y="{sy}" fill="#94a3b8" font-size="9.5">{lbl}: {val:.1%}</text>'
+        for sy, lbl, val in (
+            (168, "Context Rel", context_rel),
+            (185, "Groundedness", groundedness),
+            (202, "Answer Rel", answer_rel),
+        )
+    )
     summary_panel = (
         f'<rect x="442" y="34" width="202" height="196" rx="10" fill="#0f172a" stroke="#334155"/>'
         f'<text x="458" y="58" fill="#94a3b8" font-size="10" font-weight="bold">TRIAD SCORECARD</text>'
         f'<text x="458" y="88" fill="{_triad_color(triad_avg)}" font-size="22" font-weight="bold">{triad_avg:.1%}</text>'
         f'<text x="458" y="106" fill="#cbd5e1" font-size="10">Mean RAG Triad Score</text>'
-        f"{abst_line}"
-        f'<text x="458" y="168" fill="#94a3b8" font-size="9.5">Context Rel: {context_rel:.1%}</text>'
-        f'<text x="458" y="185" fill="#94a3b8" font-size="9.5">Groundedness: {groundedness:.1%}</text>'
-        f'<text x="458" y="202" fill="#94a3b8" font-size="9.5">Answer Rel: {answer_rel:.1%}</text>'
+        f"{abst_line}{stat_lines}"
         f'<text x="458" y="220" fill="#64748b" font-size="9">Mode: {_esc(judge_mode)}</text>'
     )
 
