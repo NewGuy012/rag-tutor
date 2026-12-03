@@ -387,6 +387,85 @@ class TestRAGTutor(unittest.TestCase):
             self.assertFalse(bad_engine.is_neural)
             self.assertEqual(bad_engine.dim, 128)
 
+    def test_abstention_guardrail_across_pipelines(self) -> None:
+        # SimpleVectorDB min_score cutoff filters unrelated low-cosine chunks.
+        sdb = rt.SimpleVectorDB()
+        sdb.index_chunks(rt.load_ev_facts()[:6], self.embedder.embed)
+        q_unrelated = self.embedder.embed("sourdough fermentation baker percentage")
+        self.assertEqual(sdb.retrieve(q_unrelated, top_n=3, min_score=0.65), [])
+
+        # CrossEncoderReranker min_score filters unrelated out-of-domain queries.
+        ooc_query = "What temperature should sourdough bread be baked at in a Dutch oven?"
+        s1_ooc = self.hybrid.search(ooc_query, top_k=6, alpha=0.5)
+        self.assertEqual(
+            self.reranker.rerank(ooc_query, s1_ooc, top_k=3, min_score=0.45), []
+        )
+        # Intent bonus must not fire when coverage is zero.
+        hr_query = "How many vacation days do employees receive under HR policy?"
+        s1_hr = self.hybrid.search(hr_query, top_k=4, alpha=0.5)
+        hr_score, _ = self.reranker.score_pair(hr_query, s1_hr[0].text)
+        self.assertLess(hr_score, 0.35)
+
+        # Calibrated retrieval confidence distinguishes in-corpus vs out-of-corpus even without reranking.
+        in_hits = self.hybrid.search("What causes ERR-VEC-768?", top_k=3, alpha=0.5)
+        in_conf = rt.compute_retrieval_confidence(
+            in_hits[0].vector_score,
+            in_hits[0].bm25_score,
+            query="What causes ERR-VEC-768?",
+            chunk_text=in_hits[0].text,
+        )
+        ooc_conf = rt.compute_retrieval_confidence(
+            s1_ooc[0].vector_score,
+            s1_ooc[0].bm25_score,
+            query=ooc_query,
+            chunk_text=s1_ooc[0].text,
+        )
+        self.assertGreater(in_conf, 0.5)
+        self.assertLess(ooc_conf, 0.35)
+
+        # AgenticRAGPipeline abstains on OOC and passes on valid query.
+        agent = rt.AgenticRAGPipeline(self.hybrid, self.reranker, self.client)
+        abstained_agent = agent.run(
+            ooc_query, model="educational-fallback", abstention_threshold=0.45
+        )
+        self.assertTrue(abstained_agent.abstained)
+        self.assertEqual(abstained_agent.final_context_chunks, [])
+        self.assertEqual(abstained_agent.llm_model_used, "abstention-guardrail")
+        self.assertIn("Abstain", rt.build_agentic_mermaid_diagram(abstained_agent))
+
+        ok_agent = agent.run(
+            "What causes ERR-VEC-768?",
+            model="educational-fallback",
+            abstention_threshold=0.45,
+        )
+        self.assertFalse(ok_agent.abstained)
+        self.assertGreaterEqual(len(ok_agent.final_context_chunks), 1)
+
+        # ModularRAGPipeline abstains cleanly and updates Mermaid diagram.
+        modular = rt.ModularRAGPipeline(
+            store=self.store,
+            chunks=self.chunks,
+            hybrid_engine=self.hybrid,
+            reranker=self.reranker,
+            llm_client=self.client,
+        )
+        cfg_abstain = rt.ModularRAGConfig(abstention_threshold=0.45, use_reranker=True)
+        abstained_mod = modular.run(
+            ooc_query, config=cfg_abstain, model="educational-fallback"
+        )
+        self.assertTrue(abstained_mod.abstained)
+        self.assertEqual(abstained_mod.final_candidates, [])
+        self.assertIn(
+            "Abstain",
+            rt.build_modular_rag_mermaid(cfg_abstain, abstained=True),
+        )
+        self.assertIn(
+            "Abstain",
+            rt.build_studio_pipeline_mermaid(
+                "markdown", 0.5, True, False, 3, len(self.chunks), 0.45, True
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,52 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _CONTEXT_TAG_RE = re.compile(r"</?context\b[^>]*>", re.IGNORECASE)
+_CONF_STOPWORDS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "is",
+        "are",
+        "was",
+        "were",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "of",
+        "and",
+        "or",
+        "by",
+        "with",
+        "from",
+        "that",
+        "this",
+        "it",
+        "as",
+        "be",
+        "can",
+        "how",
+        "what",
+        "why",
+        "which",
+        "who",
+        "when",
+        "where",
+        "do",
+        "does",
+        "did",
+        "many",
+        "much",
+        "should",
+        "i",
+        "my",
+        "our",
+        "use",
+        "used",
+    }
+)
 
 
 def dot_product(vec_a: list[float], vec_b: list[float]) -> float:
@@ -55,12 +101,15 @@ class SimpleVectorDB:
         self,
         query_embedding: list[float],
         top_n: int = 3,
+        min_score: float = 0.0,
     ) -> list[tuple[str, float]]:
         top_n = max(1, int(top_n))
         similarities = [
             (chunk, cosine_similarity(query_embedding, embedding))
             for chunk, embedding in self.entries
         ]
+        if min_score > 0.0:
+            similarities = [pair for pair in similarities if pair[1] >= min_score]
         similarities.sort(key=lambda x: x[1], reverse=True)
         return similarities[:top_n]
 
@@ -117,3 +166,58 @@ def build_rag_prompt(
         f"<context>\n{body}\n</context>"
     )
     return system_prompt, query
+
+
+def compute_retrieval_confidence(
+    vector_score: float = 0.0,
+    bm25_score: float = 0.0,
+    rerank_score: float | None = None,
+    *,
+    query: str = "",
+    chunk_text: str = "",
+    graph_score: float = 0.0,
+) -> float:
+    """Compute a calibrated retrieval confidence score in `[0.0, 1.0]`."""
+    if rerank_score is not None:
+        return round(max(0.0, min(1.0, float(rerank_score))), 4)
+
+    vec_raw = max(0.0, float(vector_score))
+    vec_conf = max(0.0, min(1.0, (vec_raw - 0.30) / 0.55)) if vec_raw > 0.0 else 0.0
+
+    bm25_raw = max(0.0, float(bm25_score))
+    bm25_conf = bm25_raw / (bm25_raw + 2.5) if bm25_raw > 0.0 else 0.0
+
+    if query.strip() and chunk_text.strip():
+        q_toks = {
+            t
+            for t in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", query.lower())
+            if t not in _CONF_STOPWORDS and len(t) > 1
+        }
+        if q_toks:
+            c_toks = set(
+                re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", chunk_text.lower())
+            )
+            overlap = len(q_toks & c_toks) / len(q_toks)
+            if overlap == 0.0:
+                bm25_conf = 0.0
+                vec_conf *= 0.7
+            else:
+                bm25_conf *= 0.5 + 0.5 * overlap
+
+    g_conf = max(0.0, min(1.0, float(graph_score)))
+    return round(max(vec_conf, bm25_conf, g_conf), 4)
+
+
+def format_abstention_response(
+    query: str, peak_confidence: float, threshold: float
+) -> str:
+    """Return a grounded refusal message when retrieval confidence is below cutoff."""
+    q_preview = query.strip() or "(empty query)"
+    return (
+        "I cannot answer this question reliably from the indexed knowledge base.\n\n"
+        f"- **Abstention Guardrail Triggered**: Peak retrieval confidence "
+        f"`{peak_confidence:.3f}` is below your configured cutoff `{threshold:.2f}` "
+        f'for query: "{q_preview}".\n'
+        "- **Why this helps**: Instead of guessing from LLM parametric memory or "
+        "low-similarity distractors, the pipeline abstained cleanly to avoid hallucination."
+    )

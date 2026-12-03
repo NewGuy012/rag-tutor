@@ -898,6 +898,15 @@ def build_agentic_mermaid_diagram(trace: AgenticTrace) -> str:
         lines.append(f"    {ch_id} --> Gate")
     if not trace.retrieval_steps:
         lines.append("    Plan --> Gate")
+    if trace.abstained:
+        gate_status = (
+            f"Abstain ({trace.peak_confidence:.2f} < {trace.abstention_threshold:.2f})"
+        )
+        lines.append(
+            f'    Gate{{"Sufficiency Gate: {gate_status}"}} --> Abstain["🛑 Guardrail Abstention (No LLM Guess)"]'
+        )
+        return "\n".join(lines)
+
     gate_status = "Pass" if trace.sufficiency_passed else "Retry Triggered"
     lines.append(
         f'    Gate{{"Sufficiency Gate: {gate_status}"}} --> LLM["Llama.app Synthesis ({len(trace.final_context_chunks)} Chunks)"]'
@@ -948,6 +957,9 @@ def build_studio_pipeline_mermaid(
     use_agentic: bool,
     top_k: int,
     total_chunks: int,
+    abstention_threshold: float = 0.0,
+    abstained: bool = False,
+    embedding_dim: int = 128,
 ) -> str:
     """Build a dynamic Mermaid flowchart for Notebook 4 Pipeline B."""
     chunk_lbl = (
@@ -971,19 +983,29 @@ def build_studio_pipeline_mermaid(
         if use_agentic
         else 'Verify["Grounded Answer"]'
     )
-    return "\n".join(
-        [
-            "flowchart LR",
-            f'    Docs["Corpus + Custom Doc"] --> Chunker["{chunk_lbl}"]',
-            f'    Chunker --> DB[("DuckDB Store ({total_chunks} Chunks)")]',
-            f'    Q["User Question"] --> {agent_node}',
-            f'    Plan --> Hybrid["{hybrid_lbl}"]',
-            "    DB --> Hybrid",
-            f"    Hybrid --> {rerank_node}",
-            '    Rerank --> LLM["Llama.app Synthesis"]',
-            f"    LLM --> {verify_node}",
-        ]
-    )
+    lines = [
+        "flowchart LR",
+        f'    Docs["Corpus + Custom Doc"] --> Chunker["{chunk_lbl}"]',
+        f'    Chunker --> DB[("DuckDB Store ({total_chunks} Chunks · {embedding_dim}-D)")]',
+        f'    Q["User Question"] --> {agent_node}',
+        f'    Plan --> Hybrid["{hybrid_lbl}"]',
+        "    DB --> Hybrid",
+        f"    Hybrid --> {rerank_node}",
+    ]
+    if abstention_threshold > 0.0:
+        lines.append(
+            f'    Rerank --> Gate{{"Confidence >= {abstention_threshold:.2f}?"}}'
+        )
+        if abstained:
+            lines.append(
+                '    Gate -->|"Below Cutoff"| Abstain["🛑 Abstained (Insufficient Evidence)"]'
+            )
+            return "\n".join(lines)
+        lines.append('    Gate -->|"Pass"| LLM["Llama.app Synthesis"]')
+    else:
+        lines.append('    Rerank --> LLM["Llama.app Synthesis"]')
+    lines.append(f"    LLM --> {verify_node}")
+    return "\n".join(lines)
 
 
 def render_ab_arena_comparison_svg(
@@ -1194,6 +1216,8 @@ def build_modular_rag_mermaid(
     config: ModularRAGConfig,
     expansion: QueryExpansionResult | None = None,
     graph_result: GraphSearchResult | None = None,
+    embedding_dim: int = 128,
+    abstained: bool = False,
 ) -> str:
     """Build a dynamic Mermaid diagram showing active Modular RAG stages."""
     if config.expansion_mode == "multi_query":
@@ -1225,7 +1249,7 @@ def build_modular_rag_mermaid(
             else ""
         )
         lines.append(
-            f'    Pre --> Dense["Dense Vector Search (DuckDB 128-D){sql_note}"]'
+            f'    Pre --> Dense["Dense Vector Search (DuckDB {embedding_dim}-D){sql_note}"]'
         )
         lines.append('    Pre --> Sparse["Sparse Keyword Search (Okapi BM25)"]')
         lines.append(f'    Dense --> Fuse{{"{fusion_lbl}"}}')
@@ -1247,5 +1271,16 @@ def build_modular_rag_mermaid(
             f'    Fuse --> Rerank["Reranker Bypassed (Top-{config.final_top_k})"]'
         )
 
-    lines.append('    Rerank --> LLM["Grounded LLM Synthesis (Llama.app)"]')
+    if config.abstention_threshold > 0.0:
+        lines.append(
+            f'    Rerank --> Gate{{"Confidence >= {config.abstention_threshold:.2f}?"}}'
+        )
+        if abstained:
+            lines.append(
+                '    Gate -->|"Below Cutoff"| Abstain["🛑 Abstained (Insufficient Evidence)"]'
+            )
+            return "\n".join(lines)
+        lines.append('    Gate -->|"Pass"| LLM["Grounded LLM Synthesis (Llama.app)"]')
+    else:
+        lines.append('    Rerank --> LLM["Grounded LLM Synthesis (Llama.app)"]')
     return "\n".join(lines)

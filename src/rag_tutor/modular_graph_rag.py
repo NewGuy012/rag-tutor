@@ -17,7 +17,11 @@ from .llm_backend import (
     tokenize,
 )
 from .reranker import CrossEncoderReranker
-from .scratch_rag import build_rag_prompt
+from .scratch_rag import (
+    build_rag_prompt,
+    compute_retrieval_confidence,
+    format_abstention_response,
+)
 
 ExpansionMode = Literal["none", "multi_query", "hyde"]
 FusionMethod = Literal["rrf", "convex"]
@@ -184,6 +188,7 @@ class ModularRAGConfig:
     use_reranker: bool = True
     stage1_k: int = 12
     final_top_k: int = 4
+    abstention_threshold: float = 0.0
 
 
 @dataclass
@@ -198,6 +203,8 @@ class ModularCandidate:
     combined_score: float
     rerank_score: float | None
     sources: list[str]
+    vector_score: float = 0.0
+    bm25_score: float = 0.0
 
 
 @dataclass
@@ -210,6 +217,9 @@ class ModularRAGTrace:
     final_answer: str
     llm_model_used: str
     latency_ms: float
+    abstained: bool = False
+    peak_confidence: float = 0.0
+    abstention_threshold: float = 0.0
 
 
 class KnowledgeGraphStore:
@@ -462,6 +472,8 @@ def _make_candidate(
         combined_score=combined_score,
         rerank_score=None,
         sources=list(sources),
+        vector_score=src.vector_score if isinstance(src, HybridSearchResult) else 0.0,
+        bm25_score=src.bm25_score if isinstance(src, HybridSearchResult) else 0.0,
     )
 
 
@@ -572,6 +584,12 @@ class ModularRAGPipeline:
                         candidates_by_id[h.chunk_id] = _make_candidate(
                             h, h.fusion_score, h.fusion_score, base_sources
                         )
+                    else:
+                        existing = candidates_by_id[h.chunk_id]
+                        existing.vector_score = max(
+                            existing.vector_score, h.vector_score
+                        )
+                        existing.bm25_score = max(existing.bm25_score, h.bm25_score)
 
             if is_multi:
                 for cid, cand in candidates_by_id.items():
@@ -631,6 +649,36 @@ class ModularRAGPipeline:
         else:
             final_candidates = stage1_candidates[:final_k]
 
+        threshold = max(0.0, min(1.0, float(cfg.abstention_threshold)))
+        peak_confidence = max(
+            (
+                compute_retrieval_confidence(
+                    vector_score=c.vector_score,
+                    bm25_score=c.bm25_score,
+                    rerank_score=c.rerank_score,
+                    query=cleaned_query,
+                    chunk_text=c.text,
+                    graph_score=graph_result.chunk_scores.get(c.chunk_id, 0.0),
+                )
+                for c in final_candidates
+            ),
+            default=0.0,
+        )
+        if threshold > 0.0 and peak_confidence < threshold:
+            return ModularRAGTrace(
+                expansion=expansion,
+                graph_result=graph_result,
+                final_candidates=[],
+                final_answer=format_abstention_response(
+                    cleaned_query, peak_confidence, threshold
+                ),
+                llm_model_used="abstention-guardrail",
+                latency_ms=0.0,
+                abstained=True,
+                peak_confidence=peak_confidence,
+                abstention_threshold=threshold,
+            )
+
         context_blocks = [
             f"[Chunk #{c.chunk_id} | {c.doc_source} > {c.section_title} | sources={','.join(c.sources)}]\n{c.text}"
             for c in final_candidates
@@ -658,4 +706,7 @@ class ModularRAGPipeline:
             final_answer=gen.content,
             llm_model_used=gen.model,
             latency_ms=gen.latency_ms,
+            abstained=False,
+            peak_confidence=peak_confidence,
+            abstention_threshold=threshold,
         )

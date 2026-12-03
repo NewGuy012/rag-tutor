@@ -69,12 +69,18 @@ class CrossEncoderReranker:
         if bigram_hits > 0:
             reasons.append(f"{bigram_hits} exact phrase bigram(s)")
 
-        if any(w in q_lower for w in _NUMERIC_INTENTS) and _NUM_RE.search(chunk_text):
+        if (
+            coverage >= 0.25
+            and any(w in q_lower for w in _NUMERIC_INTENTS)
+            and _NUM_RE.search(chunk_text)
+        ):
             intent_bonus += 0.14
             reasons.append("numeric answer alignment")
 
-        if any(w in q_lower for w in _CODE_INTENTS) and _TECH_CODE_RE.search(
-            chunk_text
+        if (
+            coverage >= 0.25
+            and any(w in q_lower for w in _CODE_INTENTS)
+            and _TECH_CODE_RE.search(chunk_text)
         ):
             intent_bonus += 0.16
             reasons.append("exact technical identifier match")
@@ -107,8 +113,9 @@ class CrossEncoderReranker:
         query: str,
         candidates: list[HybridSearchResult],
         top_k: int = 3,
+        min_score: float = 0.0,
     ) -> list[RerankedCandidate]:
-        """Re-score Stage-1 candidates and return the top_k with rank shift metrics."""
+        """Re-score Stage-1 candidates and return top_k meeting `min_score`."""
         top_k = max(1, int(top_k))
         scored: list[RerankedCandidate] = []
         for idx, cand in enumerate(candidates):
@@ -138,4 +145,6 @@ class CrossEncoderReranker:
             item.stage2_rank = new_idx + 1
             item.rank_delta = item.stage1_rank - item.stage2_rank
 
+        if min_score > 0.0:
+            scored = [item for item in scored if item.rerank_score >= min_score]
         return scored[:top_k]

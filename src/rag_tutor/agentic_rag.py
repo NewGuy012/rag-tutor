@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from .hybrid_search import HybridSearchEngine
 from .llm_backend import LlamaMacOSClient, get_default_client, split_sentences
 from .reranker import CrossEncoderReranker, RerankedCandidate
-from .scratch_rag import build_rag_prompt
+from .scratch_rag import build_rag_prompt, format_abstention_response
 
 
 @dataclass
@@ -50,6 +50,9 @@ class AgenticTrace:
     latency_ms: float
     verifications: list[ClaimVerification] = field(default_factory=list)
     faithfulness_score: float = 1.0
+    abstained: bool = False
+    peak_confidence: float = 0.0
+    abstention_threshold: float = 0.0
 
 
 _MULTI_HOP_PATTERN = re.compile(
@@ -126,6 +129,7 @@ class AgenticRAGPipeline:
         stage1_candidates: int = 10,
         final_top_k: int = 3,
         alpha: float = 0.5,
+        abstention_threshold: float = 0.0,
     ) -> AgenticTrace:
         """Execute the Agentic RAG workflow and return a full `AgenticTrace`."""
         cleaned_query = query.strip()
@@ -195,6 +199,35 @@ class AgenticRAGPipeline:
             reverse=True,
         )[: max(1, final_top_k, len(sub_queries))]
 
+        threshold = max(0.0, min(1.0, float(abstention_threshold)))
+        peak_confidence = round(
+            max((c.rerank_score for c in collected_by_id.values()), default=0.0),
+            4,
+        )
+        if threshold > 0.0 and peak_confidence < threshold:
+            return AgenticTrace(
+                original_query=cleaned_query,
+                is_multi_hop=is_multi_hop,
+                planned_sub_queries=sub_queries,
+                retrieval_steps=retrieval_steps,
+                sufficiency_passed=False,
+                sufficiency_note=(
+                    f"Abstention guardrail triggered: peak Cross-Encoder score "
+                    f"{peak_confidence:.3f} < threshold {threshold:.2f}."
+                ),
+                final_context_chunks=[],
+                final_answer=format_abstention_response(
+                    cleaned_query, peak_confidence, threshold
+                ),
+                llm_model_used="abstention-guardrail",
+                latency_ms=0.0,
+                verifications=[],
+                faithfulness_score=1.0,
+                abstained=True,
+                peak_confidence=peak_confidence,
+                abstention_threshold=threshold,
+            )
+
         context_blocks = [
             f"[Chunk #{c.chunk_id} | {c.doc_source} > {c.section_title} | score={c.rerank_score:.3f}]\n{c.text}"
             for c in final_chunks
@@ -226,6 +259,9 @@ class AgenticRAGPipeline:
             latency_ms=gen_result.latency_ms,
             verifications=verifications,
             faithfulness_score=faith_score,
+            abstained=False,
+            peak_confidence=peak_confidence,
+            abstention_threshold=threshold,
         )
 
     def verify_response(

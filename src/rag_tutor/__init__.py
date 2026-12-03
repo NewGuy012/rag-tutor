@@ -21,8 +21,10 @@ from .reranker import CrossEncoderReranker
 from .scratch_rag import (
     SimpleVectorDB,
     build_rag_prompt,
+    compute_retrieval_confidence,
     cosine_similarity,
     dot_product,
+    format_abstention_response,
     load_ev_facts,
     vector_norm,
 )
@@ -62,8 +64,10 @@ __all__ = [
     "build_rag_prompt",
     "build_studio_pipeline_mermaid",
     "chunk_document",
+    "compute_retrieval_confidence",
     "cosine_similarity",
     "dot_product",
+    "format_abstention_response",
     "get_default_client",
     "get_default_embedder",
     "load_ev_facts",
