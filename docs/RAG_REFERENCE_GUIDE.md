@@ -15,7 +15,7 @@ A friendly, step-by-step reference manual for **Retrieval-Augmented Generation (
    - [6.2 Cross-Encoder Reranking](#62-cross-encoder-reranking)
    - [6.3 Agentic RAG Workflows](#63-agentic-rag-workflows)
 7. [Running Local Models on macOS with `Llama.app`](#7-running-local-models-on-macos-with-llamaapp)
-8. [Evaluating Your RAG System (The RAG Triad)](#8-evaluating-your-rag-system-the-rag-triad)
+8. [Evaluating Your RAG System (The RAG Triad & Abstention Guardrails)](#8-evaluating-your-rag-system-the-rag-triad--abstention-guardrails)
 9. [Advanced Graph, Hybrid & Modular RAG Architectures](#9-advanced-graph-hybrid--modular-rag-architectures)
    - [9.1 Stage 1: Parallel Retrieval Techniques](#91-stage-1-parallel-retrieval-techniques)
    - [9.2 Stage 2: Score Fusion Techniques (RRF vs. Convex Combination)](#92-stage-2-score-fusion-techniques-rrf-vs-convex-combination)
@@ -294,12 +294,14 @@ sequenceDiagram
   `LlamaMacOSClient` restricts URLs to validated loopback hosts without redirects or proxy env overrides, `build_rag_prompt` neutralizes embedded `<context>` tags while isolating chunks inside `<context>` delimiters to mitigate indirect prompt injection, and `ModularRAGPipeline` applies SQL metadata filters to Knowledge Graph triples as well as vector/BM25 chunks.
 - **Zero-Friction Offline Fallback**:
   If `Llama.app` is closed or loading weights, `RAG Tutor` automatically falls back to a built-in deterministic context synthesizer so every slider, SQL query, hybrid fusion, and reranking step in the Marimo notebooks continues working without interruption.
+- **Optional Neural `/v1/embeddings` Engine**:
+  `LlamaEmbeddingEngine` probes `POST /v1/embeddings` on validated loopback servers, caches vectors in memory, dynamically adjusts `DuckDBVectorStore(embedding_dim=...)`, and seamlessly falls back to `LocalEmbeddingEngine` (`128-D`) when `/v1/embeddings` is unavailable.
 
 ---
 
-## 8. Evaluating Your RAG System (The RAG Triad)
+## 8. Evaluating Your RAG System (The RAG Triad & Abstention Guardrails)
 
-When tuning chunk sizes, $\alpha$ weights, or reranker cutoffs in Notebook 4, evaluate your pipeline across three core metrics (**The RAG Triad**):
+When tuning chunk sizes, $\alpha$ weights, or reranker cutoffs in Notebooks 4 and 6, evaluate your pipeline across retrieval ranking metrics, **The RAG Triad**, and **Abstention Accuracy** (implemented in [`src/rag_tutor/evaluator.py`](../src/rag_tutor/evaluator.py) and [`notebooks/06_evaluation_and_guardrails.py`](../notebooks/06_evaluation_and_guardrails.py)):
 
 ```mermaid
 flowchart TD
@@ -308,9 +310,10 @@ flowchart TD
     A <-->|"3. Answer Relevance (Did we answer the user's question?)"| Q
 ```
 
-1. **Context Relevance (Precision & Recall)**: Did the retriever bring back the exact chunks needed to answer the question, with minimal irrelevant noise?
+1. **Context Relevance (Precision & Recall)**: Did the retriever bring back the exact chunks needed to answer the question (**Recall@K**, **MRR**, **nDCG@K**), with minimal irrelevant noise?
 2. **Groundedness (Faithfulness)**: Is every claim in the LLM's response verifiable from the retrieved chunks alone (zero hallucination)?
-3. **Answer Relevance**: Did the final response directly address all parts of the user's original question?
+3. **Answer Relevance**: Did the final response directly address all parts of the user's original question (including refusing safely when out of corpus)?
+4. **Confidence Cutoff & Abstention Guardrail**: Standard Top-$K$ search always returns $K$ chunks—even for unrelated questions. Using `compute_retrieval_confidence(...)` (Cross-Encoder probability when enabled, or normalized vector + content-aware BM25 confidence) against an `abstention_threshold` lets pipelines abstain cleanly instead of forcing the LLM to hallucinate from irrelevant distractors.
 
 ---
 

@@ -24,7 +24,8 @@
 - **Start from First Principles**: See why LLMs hallucinate, explore embeddings and cosine similarity visually, and build RAG in plain Python with no framework magic.
 - **Store & Search in DuckDB**: Experiment with document chunking, `FLOAT[128]` vector search, Okapi BM25 keyword search, and SQL metadata filtering.
 - **Add Production Techniques**: Compare Hybrid Search (RRF vs. Convex fusion), Cross-Encoder reranking, Agentic multi-hop verification, GraphRAG, and HyDE / Multi-Query expansion.
-- **Local-First & Inspectable**: Powered by DuckDB, Marimo, and local `llama.cpp` inference—every score, rank shift, prompt, and citation trace is visible in the UI.
+- **Evaluate & Guardrail**: Measure **Recall@K**, **MRR**, **nDCG@K**, and **The RAG Triad** across a 15-case benchmark, and calibrate confidence cutoffs so pipelines abstain on out-of-corpus questions.
+- **Local-First & Inspectable**: Powered by DuckDB, Marimo, and local `llama.cpp` inference (plus optional `/v1/embeddings`)—every score, rank shift, prompt, and citation trace is visible in the UI.
 
 ---
 
@@ -33,6 +34,7 @@
 - **Prerequisites**: [`git`](https://git-scm.com/), **Python `>=3.15`**, [`uv`](https://docs.astral.sh/uv/) (installs `duckdb` & `marimo`), and a local [`llama.cpp`](https://github.com/ggml-org/llama.cpp) server on `http://localhost:9931` *(optional offline fallback is built in, but `llama.cpp` is preferred)*:
   - **macOS**: Launch [**`Llama.app`**](https://github.com/ggml-org/Llama-macOS) with a GGUF chat model (e.g. `ggml-org/gemma-4-E4B-it-GGUF:Q8_0`).
   - **CLI / Linux / Windows**: `llama-server -hf ggml-org/gemma-4-E4B-it-GGUF:Q8_0 --host 127.0.0.1 --port 9931`
+  - **Optional Neural Embeddings (`/v1/embeddings`)**: `llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --host 127.0.0.1 --port 9932` *(select **Neural** in Notebooks 04 & 06; otherwise 128-D local hash embeddings run offline)*
 
 ```bash
 git clone https://github.com/NewGuy012/rag-tutor.git && cd rag-tutor
@@ -40,7 +42,7 @@ uv sync
 uv run marimo edit notebooks/01_rag_fundamentals.py
 ```
 
-- **Other commands**: `uv run marimo run notebooks/04_final_project_studio.py` (app mode) · `uv run python -m unittest discover -s tests -v` (tests) · see **Notebooks** below for `02`–`05`.
+- **Other commands**: `uv run marimo run notebooks/04_final_project_studio.py` (app mode) · `uv run python -m unittest discover -s tests -v` (tests) · see **Notebooks** below for `02`–`06`.
 
 ---
 
@@ -73,6 +75,7 @@ flowchart LR
 | **[`03_advanced_rag.py`](notebooks/03_advanced_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/03_advanced_rag.py) | **Production RAG**: Hybrid search (BM25 + RRF), Cross-Encoder reranking, and Agentic verification. |
 | **[`04_final_project_studio.py`](notebooks/04_final_project_studio.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/04_final_project_studio.py) | **Capstone Studio**: Bring your own Markdown docs, toggle pipeline stages live, and compare Basic vs. Production in an A/B Arena. |
 | **[`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/05_advanced_modular_graph_rag.py) | **Graph & Modular RAG**: Dense + Sparse + Knowledge Graph + SQL filters, RRF vs. Convex fusion, HyDE, and Multi-Query. |
+| **[`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/06_evaluation_and_guardrails.py) | **Evaluation & Guardrails**: Toy Hash vs. `/v1/embeddings`, abstention threshold sweeps, IR leaderboard (Recall/MRR/nDCG), and RAG Triad scoring. |
 
 > 💡 **About `molab` previews**: Badges above show static pre-rendered outputs from [`notebooks/__marimo__/session/`](notebooks/__marimo__/session/). Run locally via Quickstart above for live LLM inference and interactive editing. After editing notebooks, refresh snapshots with `uv run marimo export session notebooks/`.
 
@@ -129,24 +132,26 @@ rag-tutor/
 │   └── RAG_REFERENCE_GUIDE.md     # Beginner-to-Production Markdown Reference Guide
 ├── data/
 │   ├── ev-facts.txt               # 1-line-per-fact EV dataset for Notebook 1
-│   └── sample_docs/               # Multi-document Markdown corpus for Notebooks 2–5
+│   └── sample_docs/               # Multi-document Markdown corpus for Notebooks 2–6
 ├── src/
 │   └── rag_tutor/
-│       ├── llm_backend.py         # llama.cpp / Llama.app client (:9931/v1) + local embeddings
-│       ├── scratch_rag.py         # Pure-Python cosine similarity & SimpleVectorDB
+│       ├── llm_backend.py         # llama.cpp / Llama.app client (:9931/v1) + /v1/embeddings + local hash
+│       ├── scratch_rag.py         # Pure-Python cosine similarity, confidence & abstention helpers
 │       ├── chunker.py             # Fixed-window, Markdown chunkers & corpus loader
-│       ├── duckdb_store.py        # DuckDB FLOAT[128] vector + Okapi BM25 + SQL filters
+│       ├── duckdb_store.py        # DuckDB FLOAT[N] vector + Okapi BM25 + SQL filters
 │       ├── hybrid_search.py       # RRF-K60 & Min-Max Convex Combination fusion engine
-│       ├── reranker.py            # Stage-2 Cross-Encoder reranker
+│       ├── reranker.py            # Stage-2 Cross-Encoder reranker with min_score cutoff
 │       ├── agentic_rag.py         # Query planner, iterative retriever & verifier
 │       ├── modular_graph_rag.py   # KnowledgeGraphStore, HyDE/Multi-Query & Modular RAG
-│       └── visualizations.py      # Interactive SVG, PCA map, heatmap & Mermaid builders
+│       ├── evaluator.py           # 15-case IR benchmark, abstention sweep & RAG Triad scorer
+│       └── visualizations.py      # Interactive SVG, PCA map, Triad, Leaderboard & Mermaid builders
 ├── notebooks/
 │   ├── 01_rag_fundamentals.py
 │   ├── 02_chunking_and_duckdb.py
 │   ├── 03_advanced_rag.py
 │   ├── 04_final_project_studio.py
-│   └── 05_advanced_modular_graph_rag.py
+│   ├── 05_advanced_modular_graph_rag.py
+│   └── 06_evaluation_and_guardrails.py
 └── tests/
     └── test_rag_tutor.py
 ```
