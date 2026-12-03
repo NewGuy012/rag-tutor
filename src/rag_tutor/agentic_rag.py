@@ -6,9 +6,9 @@ import re
 from dataclasses import dataclass, field
 
 from .hybrid_search import HybridSearchEngine
-from .llm_backend import LlamaMacOSClient, get_default_client, split_sentences
+from .llm_backend import LlamaMacOSClient, get_default_client
 from .reranker import CrossEncoderReranker, RerankedCandidate
-from .scratch_rag import build_rag_prompt, format_abstention_response
+from .scratch_rag import build_rag_prompt, clamp, format_abstention_response
 
 
 @dataclass
@@ -147,7 +147,7 @@ class AgenticRAGPipeline:
                 latency_ms=0.0,
             )
 
-        alpha = max(0.0, min(1.0, float(alpha)))
+        alpha = clamp(float(alpha))
         is_multi_hop, sub_queries = self.decompose_query(cleaned_query)
         retrieval_steps: list[SubQueryStep] = []
         collected_by_id: dict[int, RerankedCandidate] = {}
@@ -199,10 +199,9 @@ class AgenticRAGPipeline:
             reverse=True,
         )[: max(1, final_top_k, len(sub_queries))]
 
-        threshold = max(0.0, min(1.0, float(abstention_threshold)))
+        threshold = clamp(float(abstention_threshold))
         peak_confidence = round(
-            max((c.rerank_score for c in collected_by_id.values()), default=0.0),
-            4,
+            max((c.rerank_score for c in collected_by_id.values()), default=0.0), 4
         )
         if threshold > 0.0 and peak_confidence < threshold:
             return AgenticTrace(
@@ -221,8 +220,6 @@ class AgenticRAGPipeline:
                 ),
                 llm_model_used="abstention-guardrail",
                 latency_ms=0.0,
-                verifications=[],
-                faithfulness_score=1.0,
                 abstained=True,
                 peak_confidence=peak_confidence,
                 abstention_threshold=threshold,
@@ -270,33 +267,9 @@ class AgenticRAGPipeline:
         context_chunks: list[RerankedCandidate],
     ) -> tuple[list[ClaimVerification], float]:
         """Audit each claim sentence in `answer_text` against `context_chunks`."""
-        lines = [
-            cleaned
-            for line in split_sentences(answer_text, min_len=20)
-            if len(cleaned := line.strip(" -*")) >= 20
-            and not cleaned.lower().startswith("based strictly on")
-        ]
-        if not lines:
-            return [], 1.0
-
-        verifications: list[ClaimVerification] = []
-        for claim in lines[:6]:
-            best_cid: int | None = None
-            best_conf = 0.0
-            for ch in context_chunks:
-                score, _ = self.reranker.score_pair(claim, ch.text)
-                if score > best_conf:
-                    best_conf = score
-                    best_cid = ch.chunk_id
-            grounded = best_conf >= 0.35
-            verifications.append(
-                ClaimVerification(
-                    claim=claim,
-                    is_grounded=grounded,
-                    supporting_chunk_id=best_cid if grounded else None,
-                    confidence=round(best_conf, 3),
-                )
-            )
-
-        grounded_count = sum(1 for v in verifications if v.is_grounded)
-        return verifications, round(grounded_count / len(verifications), 3)
+        audits, score = self.reranker.verify_claims(
+            answer_text,
+            [(c.chunk_id, c.text) for c in context_chunks],
+            min_claim_len=20,
+        )
+        return [ClaimVerification(*row) for row in audits], (score if audits else 1.0)

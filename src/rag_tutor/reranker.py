@@ -1,14 +1,15 @@
-"""Cross-Encoder Reranking (`STAGE2-RERANK-15to3`)."""
+"""Cross-Encoder Reranking (`STAGE2-RERANK-15to3`) & Claim Grounding."""
 
 from __future__ import annotations
 
 import itertools
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .hybrid_search import HybridSearchResult
-from .llm_backend import split_sentences, tokenize
+from .scratch_rag import split_sentences, tokenize
 
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 _TECH_CODE_RE = re.compile(r"\b[A-Z0-9]+-[A-Z0-9-]+\b")
@@ -42,15 +43,11 @@ class CrossEncoderReranker:
             return 0.5, "Empty query tokens"
 
         sentences = split_sentences(chunk_text, min_len=11) or [chunk_text]
-
         c_tokens = tokenize(chunk_text, stem=False, drop_stopwords=True)
-        c_set = set(c_tokens)
-        q_set = set(q_tokens)
+        c_set, q_set = set(c_tokens), set(q_tokens)
         coverage = len(q_set & c_set) / len(q_set)
-
         best_sent_coverage = max(
-            len(q_set & set(tokenize(sent, stem=False, drop_stopwords=True)))
-            / len(q_set)
+            len(q_set & set(tokenize(sent, stem=False, drop_stopwords=True))) / len(q_set)
             for sent in sentences
         )
 
@@ -59,16 +56,14 @@ class CrossEncoderReranker:
         )
         bigram_bonus = min(0.25, bigram_hits * 0.12)
 
-        q_lower = query.lower()
-        c_lower = chunk_text.lower()
+        q_lower, c_lower = query.lower(), chunk_text.lower()
         intent_bonus = 0.0
-        reasons: list[str] = [
+        reasons = [
             f"token coverage={coverage:.0%}",
             f"sentence focus={best_sent_coverage:.0%}",
         ]
         if bigram_hits > 0:
             reasons.append(f"{bigram_hits} exact phrase bigram(s)")
-
         if (
             coverage >= 0.25
             and any(w in q_lower for w in _NUMERIC_INTENTS)
@@ -76,7 +71,6 @@ class CrossEncoderReranker:
         ):
             intent_bonus += 0.14
             reasons.append("numeric answer alignment")
-
         if (
             coverage >= 0.25
             and any(w in q_lower for w in _CODE_INTENTS)
@@ -140,7 +134,6 @@ class CrossEncoderReranker:
             key=lambda item: (item.rerank_score, item.stage1_score),
             reverse=True,
         )
-
         for new_idx, item in enumerate(scored):
             item.stage2_rank = new_idx + 1
             item.rank_delta = item.stage1_rank - item.stage2_rank
@@ -148,3 +141,39 @@ class CrossEncoderReranker:
         if min_score > 0.0:
             scored = [item for item in scored if item.rerank_score >= min_score]
         return scored[:top_k]
+
+    def verify_claims(
+        self,
+        answer_text: str,
+        chunks: Sequence[tuple[int | None, str]],
+        *,
+        threshold: float = 0.35,
+        max_claims: int = 6,
+        min_claim_len: int = 18,
+    ) -> tuple[list[tuple[str, bool, int | None, float]], float]:
+        """Audit answer claims against `(chunk_id, text)` evidence pairs."""
+        lines = [
+            cleaned
+            for line in split_sentences(answer_text, min_len=min_claim_len)
+            if len(cleaned := line.strip(" -*")) >= min_claim_len
+            and not cleaned.lower().startswith("based strictly on")
+        ][:max_claims]
+        if not lines:
+            return [], (1.0 if chunks else 0.0)
+
+        audits: list[tuple[str, bool, int | None, float]] = []
+        for claim in lines:
+            best_cid: int | None = None
+            best_conf = 0.0
+            for cid, text in chunks:
+                score, _ = self.score_pair(claim, text)
+                if score > best_conf:
+                    best_conf = score
+                    best_cid = cid
+            grounded = best_conf >= threshold
+            audits.append(
+                (claim, grounded, best_cid if grounded else None, round(best_conf, 3))
+            )
+
+        grounded_count = sum(1 for _, ok, _, _ in audits if ok)
+        return audits, round(grounded_count / len(audits), 4)

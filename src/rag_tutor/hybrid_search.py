@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .duckdb_store import DuckDBVectorStore
+from .scratch_rag import clamp
 
 
 def _min_max_normalize(scores: dict[int, float]) -> dict[int, float]:
@@ -66,7 +67,7 @@ class HybridSearchEngine:
             return []
 
         top_k = max(1, int(top_k))
-        alpha = max(0.0, min(1.0, float(alpha)))
+        alpha = clamp(float(alpha))
         rrf_k = max(1, int(rrf_k))
 
         vec_results = self.store.search_vector(
