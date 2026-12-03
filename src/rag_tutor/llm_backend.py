@@ -15,11 +15,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .scratch_rag import vector_norm
+from .scratch_rag import (
+    STOPWORDS,
+    normalize_vector,
+    split_sentences,
+    tokenize,
+)
 
 DEFAULT_LLAMA_MACOS_URL = "http://localhost:9931"
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_MAX_RESPONSE_BYTES = 1_048_576
+_MAX_RESPONSE_BYTES = 4_194_304
+_MAX_CACHE_SIZE = 4096
+_WS_COLLAPSE_RE = re.compile(r"\s+")
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -32,496 +39,79 @@ _NO_REDIRECT_OPENER = urllib.request.build_opener(
     _NoRedirectHandler,
 )
 
-STOPWORDS: frozenset[str] = frozenset(
-    {
-        "the",
-        "a",
-        "an",
-        "is",
-        "are",
-        "was",
-        "were",
-        "in",
-        "on",
-        "at",
-        "to",
-        "for",
-        "of",
-        "and",
-        "or",
-        "by",
-        "with",
-        "from",
-        "that",
-        "this",
-        "it",
-        "as",
-        "be",
-        "can",
-        "how",
-        "what",
-        "why",
-        "which",
-        "who",
-        "when",
-        "where",
-        "do",
-        "does",
-        "did",
-        "many",
-        "much",
-        "should",
-        "i",
-        "my",
-        "our",
-        "use",
-        "used",
-    }
+SEMANTIC_CLUSTERS: tuple[tuple[str, frozenset[str]], ...] = tuple(
+    (name, frozenset(words.split()))
+    for name, words in (
+        (
+            "ev_efficiency_mpge",
+            "efficiency efficient mpge gallon gasoline combustion energy 85% 90% 33.7 135 kwh miles consumption aerodynamic drag highway velocity emissions carbon",
+        ),
+        (
+            "ev_regen_braking_driving",
+            "regenerative braking brake brakes deceleration kinetic generator 70% friction pedal one-pedal rotors pads 100000 150000 slowing stop",
+        ),
+        (
+            "ev_battery_chemistry",
+            "battery batteries chemistry lfp phosphate iron nmc nca nickel cobalt manganese solid-state solid electrolyte anode density wh kg degradation cycles",
+        ),
+        (
+            "ev_charging_800v_nacs",
+            "charging charge charger fast dc 800-volt 800v 400-volt 350 kw nacs j3400 connector soc 80% taper plating preconditioning bidirectional v2h v2g blackout household grid",
+        ),
+        (
+            "ev_motors_torque_powertrain",
+            "motor motors torque rpm instantaneous transmission pmsm permanent magnet neodymium synchronous induction electromagnetic freewheel cogging wheel wheels",
+        ),
+        (
+            "ev_thermal_winter_heatpump",
+            "cold winter freezing weather temperature range heat pump pumps cabin heating heater ptc resistive viscosity ambient thermal",
+        ),
+        (
+            "ev_history_space_lunar",
+            "history 1899 jamais contente jenatzy belgian 100 105.88 first apollo lunar roving moon 1971 1972 silver-zinc",
+        ),
+        (
+            "ev_safety_bms_electrical",
+            "bms management isolation chassis contactor contactors pyrotechnic collision orange high-voltage 12-volt auxiliary dc-to-dc converter",
+        ),
+        (
+            "rag_hallucination_grounding",
+            "rag retrieval augmented generation hallucinate hallucination cutoff private grounding grounded context prompt parametric proto-rag-101 lewis",
+        ),
+        (
+            "vectors_cosine_embeddings",
+            "vector vectors embedding embeddings cosine similarity dot product norm magnitude angle euclidean bge dimension 768 384 128 err-vec-768 err-chunk-004",
+        ),
+        (
+            "duckdb_sql_storage",
+            "duckdb sql database table array_cosine_similarity float vss hnsw fts index persistent memory",
+        ),
+        (
+            "hybrid_bm25_rrf",
+            "hybrid bm25 keyword lexical semantic rrf reciprocal rank fusion rrf-k60 bm25-k1-1.2 k1 exact code identifier",
+        ),
+        (
+            "reranking_cross_encoder",
+            "rerank reranker reranking cross-encoder bi-encoder ms-marco stage stage2-rerank-15to3 noise distractor precision lost middle attention",
+        ),
+        (
+            "agentic_rag_workflow",
+            "agent agentic multi-hop multi-step decompose decomposition planner sub-query iterative verify verification verifier faithfulness audit citation",
+        ),
+        (
+            "chunking_splitting",
+            "chunk chunks chunking split splitting overlap boundary window token tokens section markdown character paragraph",
+        ),
+        (
+            "graph_rag_knowledge",
+            "graph graphrag knowledge entity entities triple triples relation relationship relationships hop hops traverse traversal subgraph node edge",
+        ),
+        (
+            "modular_query_expansion",
+            "modular hyde hypothetical multi-query expansion expand convex linear normalization splade dense sparse metadata filter filtering qdrant weaviate pinecone elasticsearch cohere convex-alpha-70",
+        ),
+    )
 )
-
-SEMANTIC_CLUSTERS: tuple[tuple[str, frozenset[str]], ...] = (
-    (
-        "ev_efficiency_mpge",
-        frozenset(
-            {
-                "efficiency",
-                "efficient",
-                "mpge",
-                "gallon",
-                "gasoline",
-                "combustion",
-                "energy",
-                "85%",
-                "90%",
-                "33.7",
-                "135",
-                "kwh",
-                "miles",
-                "consumption",
-                "aerodynamic",
-                "drag",
-                "highway",
-                "velocity",
-                "emissions",
-                "carbon",
-            }
-        ),
-    ),
-    (
-        "ev_regen_braking_driving",
-        frozenset(
-            {
-                "regenerative",
-                "braking",
-                "brake",
-                "brakes",
-                "deceleration",
-                "kinetic",
-                "generator",
-                "70%",
-                "friction",
-                "pedal",
-                "one-pedal",
-                "rotors",
-                "pads",
-                "100000",
-                "150000",
-                "slowing",
-                "stop",
-            }
-        ),
-    ),
-    (
-        "ev_battery_chemistry",
-        frozenset(
-            {
-                "battery",
-                "batteries",
-                "chemistry",
-                "lfp",
-                "phosphate",
-                "iron",
-                "nmc",
-                "nca",
-                "nickel",
-                "cobalt",
-                "manganese",
-                "solid-state",
-                "solid",
-                "electrolyte",
-                "anode",
-                "density",
-                "wh",
-                "kg",
-                "degradation",
-                "cycles",
-            }
-        ),
-    ),
-    (
-        "ev_charging_800v_nacs",
-        frozenset(
-            {
-                "charging",
-                "charge",
-                "charger",
-                "fast",
-                "dc",
-                "800-volt",
-                "800v",
-                "400-volt",
-                "350",
-                "kw",
-                "nacs",
-                "j3400",
-                "connector",
-                "soc",
-                "80%",
-                "taper",
-                "plating",
-                "preconditioning",
-                "bidirectional",
-                "v2h",
-                "v2g",
-                "blackout",
-                "household",
-                "grid",
-            }
-        ),
-    ),
-    (
-        "ev_motors_torque_powertrain",
-        frozenset(
-            {
-                "motor",
-                "motors",
-                "torque",
-                "rpm",
-                "instantaneous",
-                "transmission",
-                "pmsm",
-                "permanent",
-                "magnet",
-                "neodymium",
-                "synchronous",
-                "induction",
-                "electromagnetic",
-                "freewheel",
-                "cogging",
-                "wheel",
-                "wheels",
-            }
-        ),
-    ),
-    (
-        "ev_thermal_winter_heatpump",
-        frozenset(
-            {
-                "cold",
-                "winter",
-                "freezing",
-                "weather",
-                "temperature",
-                "range",
-                "heat",
-                "pump",
-                "pumps",
-                "cabin",
-                "heating",
-                "heater",
-                "ptc",
-                "resistive",
-                "viscosity",
-                "ambient",
-                "thermal",
-            }
-        ),
-    ),
-    (
-        "ev_history_space_lunar",
-        frozenset(
-            {
-                "history",
-                "1899",
-                "jamais",
-                "contente",
-                "jenatzy",
-                "belgian",
-                "100",
-                "105.88",
-                "first",
-                "apollo",
-                "lunar",
-                "roving",
-                "moon",
-                "1971",
-                "1972",
-                "silver-zinc",
-            }
-        ),
-    ),
-    (
-        "ev_safety_bms_electrical",
-        frozenset(
-            {
-                "bms",
-                "management",
-                "isolation",
-                "chassis",
-                "contactor",
-                "contactors",
-                "pyrotechnic",
-                "collision",
-                "orange",
-                "high-voltage",
-                "12-volt",
-                "auxiliary",
-                "dc-to-dc",
-                "converter",
-            }
-        ),
-    ),
-    (
-        "rag_hallucination_grounding",
-        frozenset(
-            {
-                "rag",
-                "retrieval",
-                "augmented",
-                "generation",
-                "hallucinate",
-                "hallucination",
-                "cutoff",
-                "private",
-                "grounding",
-                "grounded",
-                "context",
-                "prompt",
-                "parametric",
-                "proto-rag-101",
-                "lewis",
-            }
-        ),
-    ),
-    (
-        "vectors_cosine_embeddings",
-        frozenset(
-            {
-                "vector",
-                "vectors",
-                "embedding",
-                "embeddings",
-                "cosine",
-                "similarity",
-                "dot",
-                "product",
-                "norm",
-                "magnitude",
-                "angle",
-                "euclidean",
-                "bge",
-                "dimension",
-                "768",
-                "384",
-                "128",
-                "err-vec-768",
-                "err-chunk-004",
-            }
-        ),
-    ),
-    (
-        "duckdb_sql_storage",
-        frozenset(
-            {
-                "duckdb",
-                "sql",
-                "database",
-                "table",
-                "array_cosine_similarity",
-                "float",
-                "vss",
-                "hnsw",
-                "fts",
-                "index",
-                "persistent",
-                "memory",
-            }
-        ),
-    ),
-    (
-        "hybrid_bm25_rrf",
-        frozenset(
-            {
-                "hybrid",
-                "bm25",
-                "keyword",
-                "lexical",
-                "semantic",
-                "rrf",
-                "reciprocal",
-                "rank",
-                "fusion",
-                "rrf-k60",
-                "bm25-k1-1.2",
-                "k1",
-                "exact",
-                "code",
-                "identifier",
-            }
-        ),
-    ),
-    (
-        "reranking_cross_encoder",
-        frozenset(
-            {
-                "rerank",
-                "reranker",
-                "reranking",
-                "cross-encoder",
-                "bi-encoder",
-                "ms-marco",
-                "stage",
-                "stage2-rerank-15to3",
-                "noise",
-                "distractor",
-                "precision",
-                "lost",
-                "middle",
-                "attention",
-            }
-        ),
-    ),
-    (
-        "agentic_rag_workflow",
-        frozenset(
-            {
-                "agent",
-                "agentic",
-                "multi-hop",
-                "multi-step",
-                "decompose",
-                "decomposition",
-                "planner",
-                "sub-query",
-                "iterative",
-                "verify",
-                "verification",
-                "verifier",
-                "faithfulness",
-                "audit",
-                "citation",
-            }
-        ),
-    ),
-    (
-        "chunking_splitting",
-        frozenset(
-            {
-                "chunk",
-                "chunks",
-                "chunking",
-                "split",
-                "splitting",
-                "overlap",
-                "boundary",
-                "window",
-                "token",
-                "tokens",
-                "section",
-                "markdown",
-                "character",
-                "paragraph",
-            }
-        ),
-    ),
-    (
-        "graph_rag_knowledge",
-        frozenset(
-            {
-                "graph",
-                "graphrag",
-                "knowledge",
-                "entity",
-                "entities",
-                "triple",
-                "triples",
-                "relation",
-                "relationship",
-                "relationships",
-                "hop",
-                "hops",
-                "traverse",
-                "traversal",
-                "subgraph",
-                "node",
-                "edge",
-            }
-        ),
-    ),
-    (
-        "modular_query_expansion",
-        frozenset(
-            {
-                "modular",
-                "hyde",
-                "hypothetical",
-                "multi-query",
-                "expansion",
-                "expand",
-                "convex",
-                "linear",
-                "normalization",
-                "splade",
-                "dense",
-                "sparse",
-                "metadata",
-                "filter",
-                "filtering",
-                "qdrant",
-                "weaviate",
-                "pinecone",
-                "elasticsearch",
-                "cohere",
-                "convex-alpha-70",
-            }
-        ),
-    ),
-)
-
-
-def tokenize(
-    text: str,
-    *,
-    stem: bool = True,
-    drop_stopwords: bool = False,
-) -> list[str]:
-    """Tokenize text into lowercase alphanumeric/hyphenated tokens."""
-    pattern = r"[a-z0-9]+(?:-[a-z0-9]+)*%?" if stem else r"[a-z0-9]+(?:-[a-z0-9]+)*"
-    tokens: list[str] = []
-    for tok in re.findall(pattern, text.lower()):
-        if drop_stopwords and (tok in STOPWORDS or (not stem and len(tok) <= 1)):
-            continue
-        tokens.append(tok)
-        if not stem:
-            continue
-        if len(tok) > 4 and tok.endswith("ing"):
-            tokens.append(tok[:-3])
-        elif (len(tok) > 4 and tok.endswith("ed")) or (
-            len(tok) > 3 and tok.endswith("es")
-        ):
-            tokens.append(tok[:-2])
-        elif len(tok) > 3 and tok.endswith("s") and not tok.endswith("ss"):
-            tokens.append(tok[:-1])
-    return tokens
-
-
-def split_sentences(text: str, min_len: int = 12) -> list[str]:
-    """Split text into sentences/lines with length at least `min_len`."""
-    return [
-        s.strip()
-        for s in re.split(r"(?<=[.!?])\s+|\n+", text)
-        if len(s.strip()) >= min_len
-    ]
 
 
 def embedding_band_bounds(dim: int) -> tuple[int, int]:
@@ -561,9 +151,7 @@ class LocalEmbeddingEngine:
             for tok in tokens:
                 if tok in STOPWORDS:
                     continue
-                digest = hashlib.md5(
-                    tok.encode("utf-8"), usedforsecurity=False
-                ).digest()
+                digest = hashlib.md5(tok.encode("utf-8"), usedforsecurity=False).digest()
                 slot1 = lex_start + (int.from_bytes(digest[0:2], "little") % lex_span)
                 sign1 = 1.0 if (digest[2] & 1) == 0 else -1.0
                 slot2 = lex_start + (int.from_bytes(digest[4:6], "little") % lex_span)
@@ -575,7 +163,7 @@ class LocalEmbeddingEngine:
         ngram_start = lex_end
         ngram_span = self.dim - ngram_start
         if ngram_span > 0:
-            compact = re.sub(r"\s+", " ", cleaned.lower())
+            compact = _WS_COLLAPSE_RE.sub(" ", cleaned.lower())
             for i in range(max(0, len(compact) - 2)):
                 h = int.from_bytes(
                     hashlib.md5(
@@ -585,8 +173,7 @@ class LocalEmbeddingEngine:
                 )
                 vec[ngram_start + (h % ngram_span)] += 0.25
 
-        norm = vector_norm(vec)
-        return [round(x / norm, 6) for x in vec] if norm > 0.0 else vec
+        return normalize_vector(vec)
 
 
 @dataclass
@@ -607,17 +194,19 @@ class LlamaMacOSClient:
         base_url: str = DEFAULT_LLAMA_MACOS_URL,
         timeout_seconds: float = 45.0,
     ) -> None:
-        if any(c.isspace() or ord(c) < 32 for c in base_url):
+        if any(c.isspace() or ord(c) < 32 or c == "\\" for c in base_url):
             raise ValueError(f"Invalid loopback HTTP(S) base_url: {base_url!r}")
         cleaned_url = base_url.rstrip("/")
         parsed = urllib.parse.urlparse(cleaned_url)
         port = parsed.port
+        unquoted_path = urllib.parse.unquote(parsed.path)
         if (
             parsed.scheme not in ("http", "https")
             or not parsed.netloc
             or parsed.hostname not in _LOOPBACK_HOSTS
             or (port is not None and not (1 <= port <= 65535))
-            or ".." in parsed.path.split("/")
+            or ".." in unquoted_path.split("/")
+            or "\\" in unquoted_path
             or any(
                 (
                     parsed.username,
@@ -638,7 +227,13 @@ class LlamaMacOSClient:
         timeout: float,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if not path.startswith("/") or any(c.isspace() or ord(c) < 32 for c in path):
+        unquoted_path = urllib.parse.unquote(path)
+        if (
+            not path.startswith("/")
+            or any(c.isspace() or ord(c) < 32 or c == "\\" for c in path)
+            or ".." in unquoted_path.split("/")
+            or "\\" in unquoted_path
+        ):
             raise ValueError(f"Invalid API path: {path!r}")
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"} if payload is not None else {}
@@ -651,7 +246,7 @@ class LlamaMacOSClient:
         with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read(_MAX_RESPONSE_BYTES + 1)
         if len(raw) > _MAX_RESPONSE_BYTES:
-            raise ValueError("Response exceeded 1 MiB safety limit.")
+            raise ValueError("Response exceeded 4 MiB safety limit.")
         parsed = json.loads(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise TypeError("Expected JSON object response.")
@@ -703,18 +298,14 @@ class LlamaMacOSClient:
             if not math.isfinite(fval):
                 raise ValueError("Embedding vector contains non-finite values.")
             floats.append(fval)
-        norm = vector_norm(floats)
-        return [round(x / norm, 6) for x in floats] if norm > 0.0 else [0.0] * len(floats)
+        return normalize_vector(floats)
 
-    def embed_texts(
+    def _embed_with_selected_model(
         self,
         texts: Sequence[str],
-        model: str | None = None,
+        selected_model: str | None,
         batch_size: int = 16,
     ) -> list[list[float]]:
-        """Query `POST /v1/embeddings` on the local OpenAI-compatible server."""
-        if model == "educational-fallback":
-            raise ValueError("Cannot query /v1/embeddings in educational-fallback mode.")
         if not texts:
             return []
 
@@ -723,7 +314,6 @@ class LlamaMacOSClient:
         if not non_empty_indices:
             raise ValueError("Cannot embed blank-only inputs without a known dimension.")
 
-        selected_model = self._resolve_model(model)
         step = max(1, min(32, int(batch_size)))
         vectors_by_idx: dict[int, list[float]] = {}
         expected_dim: int | None = None
@@ -743,17 +333,28 @@ class LlamaMacOSClient:
             if not isinstance(data, list) or len(data) != len(batch_inputs):
                 raise ValueError("Unexpected /v1/embeddings response payload length.")
 
-            ordered = sorted(
-                enumerate(data),
-                key=lambda pair: (
-                    int(pair[1]["index"])
-                    if isinstance(pair[1], dict) and isinstance(pair[1].get("index"), int)
-                    else pair[0]
-                ),
-            )
-            for pos, (_, item) in enumerate(ordered):
-                if not isinstance(item, dict):
+            if any(isinstance(item, dict) and "index" in item for item in data):
+                entries: list[dict[str, Any] | None] = [None] * len(batch_inputs)
+                for item in data:
+                    if not isinstance(item, dict):
+                        raise TypeError("Expected object entry in /v1/embeddings data.")
+                    idx = item.get("index")
+                    if (
+                        isinstance(idx, bool)
+                        or not isinstance(idx, int)
+                        or not (0 <= idx < len(batch_inputs))
+                    ):
+                        raise ValueError("Invalid embedding index in /v1/embeddings data.")
+                    if entries[idx] is not None:
+                        raise ValueError("Duplicate embedding index in /v1/embeddings data.")
+                    entries[idx] = item
+                ordered_entries = [item for item in entries if item is not None]
+            else:
+                if not all(isinstance(item, dict) for item in data):
                     raise TypeError("Expected object entry in /v1/embeddings data.")
+                ordered_entries = list(data)
+
+            for pos, item in enumerate(ordered_entries):
                 norm_vec = self._normalize_embedding(item.get("embedding"))
                 if expected_dim is None:
                     expected_dim = len(norm_vec)
@@ -763,9 +364,25 @@ class LlamaMacOSClient:
                     )
                 vectors_by_idx[batch_indices[pos]] = norm_vec
 
-        assert expected_dim is not None
+        if expected_dim is None:
+            raise ValueError("No embedding vectors returned by /v1/embeddings.")
         zero_vec = [0.0] * expected_dim
         return [vectors_by_idx.get(i, zero_vec) for i in range(len(cleaned))]
+
+    def embed_texts(
+        self,
+        texts: Sequence[str],
+        model: str | None = None,
+        batch_size: int = 16,
+    ) -> list[list[float]]:
+        """Query `POST /v1/embeddings` on the local OpenAI-compatible server."""
+        if model == "educational-fallback":
+            raise ValueError("Cannot query /v1/embeddings in educational-fallback mode.")
+        if not texts:
+            return []
+        return self._embed_with_selected_model(
+            texts, self._resolve_model(model), batch_size=batch_size
+        )
 
     def check_embeddings(
         self, model: str | None = None
@@ -779,16 +396,11 @@ class LlamaMacOSClient:
             )
         online, models, health_msg = self.check_health()
         if not online:
-            return (
-                False,
-                0,
-                f"Neural embeddings unavailable ({health_msg})",
-            )
+            return False, 0, f"Neural embeddings unavailable ({health_msg})"
         probe_model = model if (model and model != "auto") else (models[0] if models else None)
         try:
-            vecs = self.embed_texts(
-                ["RAG Tutor embedding dimension probe"],
-                model=probe_model,
+            vecs = self._embed_with_selected_model(
+                ["RAG Tutor embedding dimension probe"], probe_model
             )
             dim = len(vecs[0])
             return (
@@ -842,11 +454,7 @@ class LlamaMacOSClient:
                     payload=body,
                 )
                 choices = resp_json.get("choices")
-                if (
-                    isinstance(choices, list)
-                    and choices
-                    and isinstance(choices[0], dict)
-                ):
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     msg = choices[0].get("message")
                     content = (
                         str(msg.get("content") or "").strip()
@@ -928,25 +536,30 @@ class LlamaEmbeddingEngine:
         self.is_neural = ok
         self.dim = detected_dim if ok else self._fallback.dim
         self.status_message = msg
+        self._fallback_for_dim = (
+            LocalEmbeddingEngine(dim=self.dim)
+            if self.dim >= 32 and self.dim != self._fallback.dim
+            else self._fallback
+        )
 
     @property
     def backend_name(self) -> str:
         return "neural" if self.is_neural else "local-hash"
 
+    def _cache_put(self, key: str, vec: list[float]) -> None:
+        if key not in self._cache and len(self._cache) >= _MAX_CACHE_SIZE:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[key] = vec
+
     def _fallback_embed(self, text: str) -> list[float]:
-        if self.dim == self._fallback.dim:
-            return self._fallback.embed(text)
         if self.dim >= 32:
-            return LocalEmbeddingEngine(dim=self.dim).embed(text)
-        sliced = self._fallback.embed(text)[: self.dim]
-        return LlamaMacOSClient._normalize_embedding(sliced)
+            return self._fallback_for_dim.embed(text)
+        return normalize_vector(self._fallback.embed(text)[: self.dim])
 
     def embed(self, text: str) -> list[float]:
         """Compute or retrieve from cache a unit-normalized vector of length `self.dim`."""
         cleaned = text.strip()
-        if not cleaned:
-            return [0.0] * self.dim
-        return self.embed_batch([cleaned])[0]
+        return self.embed_batch([cleaned])[0] if cleaned else [0.0] * self.dim
 
     def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed multiple texts in batches, caching every unique non-empty input."""
@@ -954,24 +567,55 @@ class LlamaEmbeddingEngine:
         missing = list(
             dict.fromkeys(txt for txt in cleaned if txt and txt not in self._cache)
         )
+        transient: dict[str, list[float]] = {}
         if missing:
             if self.is_neural:
                 try:
                     vecs = self.client.embed_texts(missing, model=self.model)
                     for txt, vec in zip(missing, vecs):
-                        self._cache[txt] = vec
+                        self._cache_put(txt, vec)
                 except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
                     self.status_message = (
                         f"Neural /v1/embeddings runtime fallback ({exc.__class__.__name__}: {exc})."
                     )
                     for txt in missing:
-                        self._cache[txt] = self._fallback_embed(txt)
+                        transient[txt] = self._fallback_embed(txt)
             else:
                 for txt in missing:
-                    self._cache[txt] = self._fallback_embed(txt)
+                    self._cache_put(txt, self._fallback_embed(txt))
 
         zero_vec = [0.0] * self.dim
-        return [self._cache[txt] if txt else list(zero_vec) for txt in cleaned]
+        return [
+            self._cache[txt]
+            if txt in self._cache
+            else (transient[txt] if txt else list(zero_vec))
+            for txt in cleaned
+        ]
+
+
+def resolve_embedder(
+    mode: str = "local",
+    base_url: str = DEFAULT_LLAMA_MACOS_URL,
+    model: str | None = None,
+    local_embedder: LocalEmbeddingEngine | None = None,
+) -> tuple[LocalEmbeddingEngine | LlamaEmbeddingEngine, str]:
+    """Return `(embedder, status_message)` for `'local'` or `'neural'` backend mode."""
+    fallback = local_embedder or get_default_embedder()
+    if mode == "neural":
+        try:
+            client = LlamaMacOSClient(base_url=base_url)
+            engine = LlamaEmbeddingEngine(
+                client=client,
+                model=(model.strip() or "auto") if model is not None else None,
+                fallback_dim=fallback.dim,
+            )
+            return engine, engine.status_message
+        except ValueError as exc:
+            return (
+                fallback,
+                f"Invalid loopback URL ({exc}); using {fallback.dim}-D local hash fallback.",
+            )
+    return fallback, f"Local deterministic {fallback.dim}-D hash + cluster embedder active."
 
 
 @functools.lru_cache(maxsize=1)
