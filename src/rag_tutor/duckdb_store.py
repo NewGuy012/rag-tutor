@@ -12,11 +12,13 @@ from typing import Any, Self
 import duckdb
 
 from .chunker import MIN_CHUNK_CHARS, Chunk
-from .llm_backend import get_default_embedder, tokenize
+from .llm_backend import get_default_embedder
+from .scratch_rag import clamp, resolve_batch_embedder, tokenize
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b(?:read_\w+|glob|st_read|\w+_scan|duckdb_\w+|pragma_\w+|"
-    r"current_setting|getenv|query|query_table|sniff_\w+|from_substrait)\b",
+    r"current_setting|getenv|getvariable|which_secret|query|query_table|"
+    r"sniff_\w+|from_substrait)\b",
     re.IGNORECASE,
 )
 
@@ -51,14 +53,27 @@ class DuckDBVectorStore:
                 f"Invalid embedding_dim {self.embedding_dim}; must be in 1..4096."
             )
         self.embed_fn = embed_fn or get_default_embedder().embed
-        if embed_batch_fn is not None:
-            self.embed_batch_fn = embed_batch_fn
-        else:
-            owner = getattr(self.embed_fn, "__self__", None)
-            batch_attr = getattr(owner, "embed_batch", None)
-            self.embed_batch_fn = batch_attr if callable(batch_attr) else None
-        self.conn = duckdb.connect(db_path)
-        self._init_schema()
+        self.embed_batch_fn = (
+            embed_batch_fn
+            if embed_batch_fn is not None
+            else resolve_batch_embedder(self.embed_fn)
+        )
+        self.conn = duckdb.connect(
+            db_path,
+            config={
+                "autoinstall_known_extensions": False,
+                "autoload_known_extensions": False,
+                "allow_community_extensions": False,
+                "allow_persistent_secrets": False,
+                "enable_external_access": False,
+                "lock_configuration": True,
+            },
+        )
+        try:
+            self._init_schema()
+        except Exception:
+            self.conn.close()
+            raise
 
     def _init_schema(self) -> None:
         self.conn.execute(
@@ -75,10 +90,6 @@ class DuckDBVectorStore:
             );
             """
         )
-        self.conn.execute("SET autoinstall_known_extensions = false;")
-        self.conn.execute("SET autoload_known_extensions = false;")
-        self.conn.execute("SET enable_external_access = false;")
-        self.conn.execute("SET lock_configuration = true;")
 
     def close(self) -> None:
         self.conn.close()
@@ -112,16 +123,13 @@ class DuckDBVectorStore:
             updated_year=int(row[5]),
         )
 
-    def index_chunks(self, chunks: list[Chunk], replace: bool = True) -> int:
-        """Embed and insert `Chunk` objects into DuckDB."""
-        if replace:
-            self.clear()
-
-        valid: list[tuple[Chunk, str]] = []
-        for ch in chunks:
-            cleaned = ch.text.strip()
-            if len(cleaned) >= MIN_CHUNK_CHARS:
-                valid.append((ch, cleaned))
+    def index_chunks(self, chunks: Sequence[Chunk], replace: bool = True) -> int:
+        """Embed and atomically insert `Chunk` objects into DuckDB."""
+        valid = [
+            (ch, cleaned)
+            for ch in chunks
+            if len(cleaned := ch.text.strip()) >= MIN_CHUNK_CHARS
+        ]
 
         rows: list[tuple[int, str, str, str, int, str, int, list[float]]] = []
         if valid:
@@ -136,7 +144,6 @@ class DuckDBVectorStore:
                     f"Batch embedder returned {len(vectors)} vectors for {len(valid)} chunks."
                 )
             for (ch, cleaned), raw_vec in zip(valid, vectors):
-                vec = self._validate_vec(raw_vec)
                 rows.append(
                     (
                         ch.chunk_id,
@@ -146,20 +153,30 @@ class DuckDBVectorStore:
                         len(cleaned),
                         ch.department,
                         int(ch.updated_year),
-                        vec,
+                        self._validate_vec(raw_vec),
                     )
                 )
 
-        if rows:
-            self.conn.executemany(
-                """
-                INSERT OR REPLACE INTO rag_chunks
-                (chunk_id, doc_source, section_title, chunk_text, char_length,
-                 department, updated_year, embedding)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                rows,
-            )
+        if replace or rows:
+            self.conn.execute("BEGIN TRANSACTION;")
+            try:
+                if replace:
+                    self.clear()
+                if rows:
+                    self.conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO rag_chunks
+                        (chunk_id, doc_source, section_title, chunk_text, char_length,
+                         department, updated_year, embedding)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        rows,
+                    )
+                self.conn.execute("COMMIT;")
+            except Exception:
+                self.conn.execute("ROLLBACK;")
+                raise
+
         return len(rows) if replace else self.count()
 
     def count(self) -> int:
@@ -267,6 +284,8 @@ class DuckDBVectorStore:
         if not query_terms:
             return []
 
+        k1 = max(0.0, float(k1))
+        b = clamp(float(b), 0.0, 1.0)
         limit = max(1, int(top_k)) if top_k is not None else None
         where_sql, params = self._build_metadata_where(
             department=department,
