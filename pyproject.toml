@@ -9,9 +9,17 @@ dependencies = [
     "duckdb>=2.0.1",
 ]
 
+[project.optional-dependencies]
+ingest = [
+    "docling-slim[convert-core,format-pdf,format-html,format-docx,models-local,feat-chunking]>=2.156.0",
+]
+ingest-ocr = [
+    "docling-slim[feat-ocr-rapidocr]>=2.156.0",
+]
+
 [dependency-groups]
 dev = [
-    "marimo>=0.26.0",
+    "marimo>=0.26.1",
 ]
 
 [tool.uv]
