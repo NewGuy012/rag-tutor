@@ -12,6 +12,7 @@ from .chunker import Chunk, extract_markdown_headings
 from .duckdb_store import DuckDBChunkRecord
 from .evaluator import EvalSummaryReport
 from .hybrid_search import HybridSearchResult
+from .ingestor import ChunkingStrategyAudit, IngestedDocument
 from .llm_backend import SEMANTIC_CLUSTERS, embedding_band_bounds
 from .modular_graph_rag import (
     GraphSearchResult,
@@ -984,6 +985,7 @@ def build_studio_pipeline_mermaid(
     abstention_threshold: float = 0.0,
     abstained: bool = False,
     embedding_dim: int = 128,
+    ingest_label: str | None = None,
 ) -> str:
     """Build a dynamic Mermaid flowchart for Notebook 4 Pipeline B."""
     chunk_lbl = (
@@ -1007,9 +1009,14 @@ def build_studio_pipeline_mermaid(
         if use_agentic
         else 'Verify["Grounded Answer"]'
     )
+    docs_lbl = (
+        f"Corpus + {_clean_mermaid_label(ingest_label, 34)}"
+        if ingest_label
+        else "Corpus + Custom Doc"
+    )
     lines = [
         "flowchart LR",
-        f'    Docs["Corpus + Custom Doc"] --> Chunker["{chunk_lbl}"]',
+        f'    Docs["{docs_lbl}"] --> Chunker["{chunk_lbl}"]',
         f'    Chunker --> DB[("DuckDB Store ({total_chunks} Chunks · {embedding_dim}-D)")]',
         f'    Q["User Question"] --> {agent_node}',
         f'    Plan --> Hybrid["{hybrid_lbl}"]',
@@ -1026,8 +1033,11 @@ def build_studio_pipeline_mermaid(
 def render_ab_arena_comparison_svg(
     baseline_hits: list[tuple[str, float]],
     prod_chunks: list[tuple[str, float, str]],
+    *,
+    left_title: str = "📊 Pipeline A: Scratch Vector Retrieval Scores",
+    right_title: str = "🚀 Pipeline B: Production Retrieval Scores",
 ) -> str:
-    """Render side-by-side relevance bars for Pipeline A vs. Pipeline B."""
+    """Render side-by-side relevance bars for two competing RAG pipelines."""
 
     def _bar_rows(
         items: list[tuple[str, float, str]], val_color: str, bar_fill: str
@@ -1061,11 +1071,11 @@ def render_ab_arena_comparison_svg(
     return f"""
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;background:#0f172a;padding:12px 14px;border-radius:12px;border:1px solid #334155;color:#f8fafc;margin:10px 0;">
       <div style="background:#020617;padding:10px 12px;border-radius:8px;border:1px solid #1e293b;">
-        <div style="font-size:12.5px;font-weight:700;color:#38bdf8;margin-bottom:8px;">📊 Pipeline A: Scratch Vector Retrieval Scores</div>
+        <div style="font-size:12.5px;font-weight:700;color:#38bdf8;margin-bottom:8px;">{_esc(left_title)}</div>
         {_bar_rows(items_a, "#38bdf8", "#38bdf8")}
       </div>
       <div style="background:#020617;padding:10px 12px;border-radius:8px;border:1px solid #1e293b;">
-        <div style="font-size:12.5px;font-weight:700;color:#2dd4bf;margin-bottom:8px;">🚀 Pipeline B: Production Retrieval Scores</div>
+        <div style="font-size:12.5px;font-weight:700;color:#2dd4bf;margin-bottom:8px;">{_esc(right_title)}</div>
         {_bar_rows(items_b, "#2dd4bf", "linear-gradient(90deg,#14b8a6,#2dd4bf)")}
       </div>
     </div>
@@ -1498,5 +1508,103 @@ def render_abstention_sweep_svg(
     return _card_shell(
         "🛡️ Abstention Cutoff Sweep: Answerable Retention vs. Out-of-Corpus Refusal",
         '<span style="color:#2dd4bf;">━ Answerable Retained</span> · <span style="color:#f59e0b;">━ True Refusal Rate</span> · <span style="color:#c084fc;">┈ Balanced F1</span>',
+        svg,
+    )
+
+
+def build_ingestion_pipeline_mermaid(
+    ingested: IngestedDocument,
+    chunk_strategy: str = "Docling HybridChunker",
+    total_chunks: int = 0,
+) -> str:
+    """Build a dynamic Mermaid flowchart for Stage-0 document ingestion."""
+    src = _clean_mermaid_label(f"{ingested.doc_source} ({ingested.source_format})", 36)
+    if ingested.engine == "docling":
+        feats = [
+            "Layout",
+            *(["TableFormer"] if ingested.table_structure_enabled else []),
+            *(["RapidOCR"] if ingested.ocr_enabled else ["No OCR"]),
+        ]
+        engine_lbl = f"Docling ({' + '.join(feats)})"
+    elif ingested.is_snapshot:
+        engine_lbl = "Docling Snapshot (Offline)"
+    else:
+        engine_lbl = f"Pure-Python ({_clean_mermaid_label(ingested.engine, 20)})"
+    chk_lbl = _clean_mermaid_label(chunk_strategy, 28)
+    return "\n".join(
+        [
+            "flowchart LR",
+            f'    File["{src}"] --> Guard["Guardrails (Local · Size · Magic)"]',
+            f'    Guard --> Parse["{engine_lbl}"]',
+            f'    Parse --> MD["Markdown ({ingested.heading_count} H · {ingested.table_count} Tbl)"]',
+            f'    MD --> Chunk["{chk_lbl}"]',
+            f'    Chunk --> DB[("DuckDB ({total_chunks} Chunks)")]',
+        ]
+    )
+
+
+def render_ingestion_audit_svg(
+    ingested: IngestedDocument,
+    audits: Sequence[ChunkingStrategyAudit],
+) -> str:
+    """Render a unified SVG comparing ingestion hygiene and 3-way chunker table integrity."""
+    width = 780
+    row_h = 44
+    top_y = 58
+    height = top_y + max(1, len(audits)) * row_h + 26
+    max_chunks = max((a.chunk_count for a in audits), default=1)
+    max_avg = max((a.avg_chars for a in audits), default=1.0)
+
+    header = (
+        f'<text x="16" y="22" fill="#e2e8f0" font-size="11.5" font-weight="bold">'
+        f"{_esc(_trunc(ingested.doc_source, 36))} · {_esc(ingested.engine)} · "
+        f"{ingested.page_count}p · {ingested.heading_count} headings · {ingested.table_count} tables</text>"
+        f'<text x="16" y="42" fill="#94a3b8" font-size="10">'
+        f"Strategy</text>"
+        f'<text x="215" y="42" fill="#94a3b8" font-size="10">Chunks / Avg Size</text>'
+        f'<text x="435" y="42" fill="#94a3b8" font-size="10">Heading Provenance</text>'
+        f'<text x="615" y="42" fill="#94a3b8" font-size="10">Table Integrity</text>'
+        f'<line x1="14" y1="49" x2="{width - 14}" y2="49" stroke="#1e293b" stroke-width="1"/>'
+    )
+
+    rows_svg: list[str] = []
+    colors = ("#f59e0b", "#38bdf8", "#2dd4bf")
+    for idx, audit in enumerate(audits):
+        y = top_y + idx * row_h
+        col = colors[idx % len(colors)]
+        size_w = max(8.0, (audit.avg_chars / max(1.0, max_avg)) * 130.0)
+        head_pct = (audit.chunks_with_headings / max(1, audit.chunk_count)) * 100.0
+        head_w = max(4.0, (head_pct / 100.0) * 120.0)
+        total_tbl = audit.intact_tables + audit.split_tables
+        if total_tbl == 0:
+            tbl_fill, tbl_txt = "#334155", "No tables"
+        elif audit.split_tables == 0:
+            tbl_fill, tbl_txt = "#14532d", f"{audit.intact_tables}/{total_tbl} intact"
+        else:
+            tbl_fill, tbl_txt = "#7f1d1d", f"{audit.intact_tables}/{total_tbl} ({audit.split_tables} split)"
+        rows_svg.append(
+            f"<g>"
+            f'<text x="16" y="{y + 17}" fill="#f8fafc" font-size="11" font-weight="bold">{_esc(_trunc(audit.strategy_name, 26))}</text>'
+            f'<text x="16" y="{y + 31}" fill="#94a3b8" font-size="9.5">{audit.chunk_count} chunks ({round(audit.chunk_count / max(1, max_chunks) * 100)}% rel)</text>'
+            f'<rect x="215" y="{y + 8}" width="130" height="14" rx="4" fill="#1e293b"/>'
+            f'<rect x="215" y="{y + 8}" width="{size_w:.1f}" height="14" rx="4" fill="{col}"/>'
+            f'<text x="352" y="{y + 19}" fill="#cbd5e1" font-size="10">{audit.avg_chars:.0f} ch</text>'
+            f'<rect x="435" y="{y + 8}" width="120" height="14" rx="4" fill="#1e293b"/>'
+            f'<rect x="435" y="{y + 8}" width="{head_w:.1f}" height="14" rx="4" fill="#a78bfa"/>'
+            f'<text x="562" y="{y + 19}" fill="#cbd5e1" font-size="10">{head_pct:.0f}%</text>'
+            f'<rect x="615" y="{y + 5}" width="148" height="22" rx="6" fill="{tbl_fill}"/>'
+            f'<text x="689" y="{y + 20}" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="bold">{_esc(tbl_txt)}</text>'
+            f"</g>"
+        )
+
+    svg = _svg_frame(width, height, f"{header}{''.join(rows_svg)}")
+    subtitle = (
+        f"Naive: {len(ingested.naive_text):,} chars -> Structured: {ingested.char_count:,} chars"
+        if ingested.naive_text
+        else f"Structured: {ingested.char_count:,} chars · {ingested.latency_ms:.1f} ms"
+    )
+    return _card_shell(
+        "🧱 Stage-0 Ingestion & Structure-Aware Chunking Audit",
+        _esc(subtitle),
         svg,
     )
