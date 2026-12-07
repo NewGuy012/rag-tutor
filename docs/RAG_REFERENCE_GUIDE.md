@@ -21,7 +21,8 @@ A friendly, step-by-step reference manual for **Retrieval-Augmented Generation (
    - [9.2 Stage 2: Score Fusion Techniques (RRF vs. Convex Combination)](#92-stage-2-score-fusion-techniques-rrf-vs-convex-combination)
    - [9.3 Stage 3: Pre- & Post-Retrieval Refinement (Query Expansion & Reranking)](#93-stage-3-pre--post-retrieval-refinement-query-expansion--reranking)
    - [9.4 Hybrid Vector Database Ecosystem & Weight Tuning](#94-hybrid-vector-database-ecosystem--weight-tuning)
-10. [Further Reading & References](#10-further-reading--references)
+10. [Stage-0 Document Ingestion & Layout-Aware Parsing with Docling](#10-stage-0-document-ingestion--layout-aware-parsing-with-docling)
+11. [Further Reading & References](#11-further-reading--references)
 
 ---
 
@@ -59,8 +60,9 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    subgraph Indexing["Phase 1: Offline Indexing"]
-        D["Raw Documents (.md, .txt)"] --> C["Chunker (Split with Overlap)"]
+    subgraph Indexing["Phase 1: Offline Ingestion & Indexing"]
+        D["Raw Documents (PDF / DOCX / HTML / MD)"] --> P["Stage-0 Ingest (Optional Docling -> MD)"]
+        P --> C["Chunker (Markdown / HybridChunker)"]
         C --> E["Embedding Model (Text to Vector)"]
         E --> DB[("DuckDB Store (FLOAT[128] + BM25)")]
     end
@@ -404,10 +406,40 @@ When graduating from embedded **DuckDB** to distributed production infrastructur
 
 ---
 
-## 10. Further Reading & References
+## 10. Stage-0 Document Ingestion & Layout-Aware Parsing with Docling
+
+Real-world RAG pipelines rarely start with clean UTF-8 Markdown. Enterprise knowledge bases arrive as multi-column PDFs, DOCX specs, and navigation-heavy HTML exports. **Garbage-in ingestion breaks retrieval before embeddings or rerankers even run**:
+
+- **Interleaved Columns**: Naive linear PDF text extraction merges left- and right-column lines into corrupted sentences.
+- **Fractured Tables**: Borderless text dumps lose column-to-value alignment, and narrow fixed-character chunkers slice tables in half.
+- **Boilerplate Chrome**: Repeated headers, page footers, `<nav>` menus, and legal footers pollute Chunk #1 and skew BM25 IDF weights.
+
+```mermaid
+flowchart LR
+    In["Local File / Upload\n(PDF, DOCX, HTML, MD)"] --> Guard["Guardrails\n(No URLs · <=15 MiB · Magic Bytes · Zip Guard)"]
+    Guard --> Docling["docling-slim\n(Layout + TableFormer + Opt. OCR)"]
+    Docling --> MD["Structured Markdown\n(Headings + GFM Tables)"]
+    MD --> Chunk["chunk_markdown_sections()\nor Docling HybridChunker"]
+    Chunk --> DB[("DuckDB Store")]
+```
+
+| Approach | Layout & Reading Order | Table Integrity | Dependencies |
+| :--- | :--- | :--- | :--- |
+| **Naive Raw Text Extract** | Scrambles multi-column lines | Flattens/breaks rows | Minimal |
+| **Pure-Python Native (`.md`/`.txt`/`.html`)** | Strips `<nav>`/`<footer>` in HTML | Emits GFM tables for HTML | Zero extra deps |
+| **Docling (`export_to_markdown`)** | Visual layout model restores reading order | TableFormer extracts clean GFM tables | Optional `--extra ingest` (`docling-slim`) |
+| **Docling `HybridChunker`** | Preserves hierarchical heading breadcrumbs | Serializes rows with column bindings intact | Optional `--extra ingest` (`docling-slim`) |
+
+- **Opt-In Packaging**: `rag-tutor` keeps base `uv sync` lightweight (~24 packages). Enable live PDF/DOCX parsing via `uv run --extra ingest marimo edit notebooks/07_document_ingestion.py`, and add `--extra ingest-ocr` only when scanning image-only PDFs (`do_ocr=True`).
+- **Local-First Security**: [`src/rag_tutor/ingestor.py`](../src/rag_tutor/ingestor.py) blocks remote URLs and path traversal, checks file sizes before reading, validates PDF `%PDF-` signatures and DOCX ZIP decompression budgets, defaults to `do_ocr=False`, and supports air-gapped weights via `DOCLING_ARTIFACTS_PATH`.
+
+---
+
+## 11. Further Reading & References
 
 1. **Xuan-Son Nguyen (`ngxson`)** — [Code a simple RAG from scratch (Hugging Face Blog)](https://huggingface.co/blog/ngxson/make-your-own-rag)
 2. **LaunchDarkly** — [LLM RAG Tutorial: Retrieval-Augmented Generation Explained](https://launchdarkly.com/blog/llm-rag-tutorial/)
 3. **Microsoft Azure Architecture Center** — [Design and develop a RAG solution](https://learn.microsoft.com/en-us/azure/architecture/ai-ml/guide/rag/rag-solution-design-and-evaluation-guide)
 4. **Gautam Vhavle (DEV Community)** — [Building Production RAG Systems from Zero to Hero](https://dev.to/gautamvhavle/building-production-rag-systems-from-zero-to-hero-2f1i)
 5. **ggml-org** — [Llama-macOS (`Llama.app`) Native Local LLM Runner](https://github.com/ggml-org/Llama-macOS)
+6. **Docling Project** — [Docling: Document Conversion for GenAI & RAG](https://github.com/docling-project/docling)
