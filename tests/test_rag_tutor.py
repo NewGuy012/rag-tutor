@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import sys
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import rag_tutor as rt
+from rag_tutor import ingestor
 from rag_tutor.chunker import Chunk
 from rag_tutor.llm_backend import LLMGenerationResult
 
@@ -457,6 +460,139 @@ class TestRAGTutor(unittest.TestCase):
         sweep_svg = rt.render_abstention_sweep_svg(sweep, active_threshold=0.38)
         self.assertIn("cutoff=0.38", sweep_svg)
         ET.fromstring(sweep_svg[sweep_svg.index("<svg") : sweep_svg.rindex("</svg>") + 6])
+
+
+class TestDocumentIngestion(unittest.TestCase):
+    def tearDown(self) -> None:
+        rt.clear_ingestion_cache()
+
+    def test_ingestion_security_and_fallback(self) -> None:
+        for bad_name in ("https://example.com/a.pdf", "file:///etc/passwd", "data:text/plain,hi", "../x.md", "bad.exe", "a\x00b.md"):
+            with self.assertRaises(rt.IngestionValidationError):
+                rt.ingest_bytes(bad_name, b"hello")
+
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("empty.md", b"")
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("big.txt", b"x" * 2048, rt.IngestionOptions(max_file_size_bytes=1024))
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("fake.pdf", b"not-a-pdf-header")
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("bad.docx", b"not-a-zip")
+
+        # Valid ZIP missing word/document.xml & oversized uncompressed DOCX bomb guard
+        missing_xml = io.BytesIO()
+        with zipfile.ZipFile(missing_xml, "w") as zf:
+            zf.writestr("other.txt", "abc")
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("invalid.docx", missing_xml.getvalue())
+
+        bomb_buf = io.BytesIO()
+        with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", "A" * 20_000)
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("bomb.docx", bomb_buf.getvalue(), rt.IngestionOptions(max_file_size_bytes=1024))
+
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_file("https://example.com/doc.pdf")
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_file(Path(__file__).resolve().parent)
+        with self.assertRaises(rt.IngestionValidationError):
+            rt.ingest_bytes("ok.md", b"# Hi", rt.IngestionOptions(artifacts_path="/nonexistent/docling/models"))
+
+        with mock.patch.object(ingestor, "is_docling_available", return_value=False):
+            with self.assertRaises(rt.DoclingNotInstalledError) as ctx:
+                rt.ingest_bytes("report.pdf", b"%PDF-1.4\n%%EOF")
+            self.assertIn("uv run --extra ingest", str(ctx.exception))
+
+        with (
+            mock.patch.object(ingestor, "is_docling_available", return_value=True),
+            mock.patch.object(ingestor, "is_ocr_available", return_value=False),
+        ):
+            with self.assertRaises(rt.DoclingNotInstalledError) as ocr_ctx:
+                rt.ingest_bytes("scan.pdf", b"%PDF-1.4\n%%EOF", rt.IngestionOptions(do_ocr=True))
+            self.assertIn("--extra ingest-ocr", str(ocr_ctx.exception))
+
+    def test_native_parsers_snapshots_audit_rag_and_svg(self) -> None:
+        html_doc = rt.ingest_bytes(
+            "brief.html",
+            b"<nav>Menu</nav><script>alert(1)</script><h1>Title</h1>"
+            b"<table><tr><th>K</th><th>V</th></tr><tr><td>SLO-1</td><td>12ms</td></tr></table><footer>Foot</footer>",
+            rt.IngestionOptions(prefer_docling_for_html=False),
+        )
+        self.assertEqual(html_doc.engine, "native-html")
+        self.assertNotIn("Menu", html_doc.markdown)
+        self.assertNotIn("alert(1)", html_doc.markdown)
+        self.assertIn("| SLO-1 | 12ms |", html_doc.markdown)
+        self.assertEqual(html_doc.table_count, 1)
+
+        samples = rt.list_sample_ingest_files()
+        self.assertIn("apollo_architecture_report.pdf", samples)
+        pdf_snap = rt.load_sample_ingestion("apollo_architecture_report.pdf", use_live_docling=False)
+        html_snap = rt.load_sample_ingestion("rag_ops_brief.html", use_live_docling=False)
+        self.assertTrue(pdf_snap.is_snapshot and html_snap.is_snapshot)
+        self.assertIn("TABLE-SLICE-09", pdf_snap.markdown)
+        self.assertIn("SLO-RERANK-30MS", html_snap.markdown)
+
+        audits = rt.audit_chunking_strategies(pdf_snap, chunk_size=380, chunk_overlap=50, max_tokens=320)
+        by_name = {a.strategy_name: a for a in audits}
+        self.assertEqual(by_name["Docling HybridChunker"].intact_tables, 1)
+        self.assertEqual(by_name["Docling HybridChunker"].split_tables, 0)
+        self.assertGreaterEqual(by_name["Fixed-Character Window"].split_tables, 1)
+
+        with rt.DuckDBVectorStore() as st:
+            st.index_chunks(list(by_name["Docling HybridChunker"].chunks))
+            hits = rt.HybridSearchEngine(st).search("TABLE-SLICE-09 Table F1", top_k=2, alpha=0.4)
+            self.assertTrue(any("TABLE-SLICE-09" in h.text for h in hits))
+
+        xss_doc = dataclasses.replace(pdf_snap, doc_source="<script>x</script>.pdf")
+        audit_svg = rt.render_ingestion_audit_svg(xss_doc, audits)
+        self.assertNotIn("<script>", audit_svg)
+        self.assertIn("&lt;script&gt;", audit_svg)
+        ET.fromstring(audit_svg[audit_svg.index("<svg") : audit_svg.rindex("</svg>") + 6])
+        self.assertIn("flowchart LR", rt.build_ingestion_pipeline_mermaid(pdf_snap))
+        self.assertIn("report.pdf", rt.build_studio_pipeline_mermaid("markdown", 0.5, True, False, 3, 10, ingest_label="report.pdf"))
+
+    def test_mocked_docling_pipeline_and_caching(self) -> None:
+        fake_doc = mock.MagicMock()
+        fake_doc.export_to_markdown.return_value = "# Mock PDF\n\n| A | B |\n| --- | --- |\n| X | 1 |"
+        fake_doc.pages = {1: object(), 2: object()}
+        fake_doc.tables = [object()]
+        fake_conv = mock.MagicMock()
+        fake_conv.convert.return_value = mock.MagicMock(document=fake_doc)
+        fake_ds_mod = mock.MagicMock()
+        fake_ds_mod.DocumentStream = lambda name, stream: (name, stream.getvalue())
+
+        with (
+            mock.patch.object(ingestor, "is_docling_available", return_value=True),
+            mock.patch.object(ingestor, "_get_docling_converter", return_value=fake_conv),
+            mock.patch.dict(sys.modules, {"docling": mock.MagicMock(), "docling.datamodel": mock.MagicMock(), "docling.datamodel.base_models": fake_ds_mod}),
+        ):
+            payload = b"%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF"
+            opts = rt.IngestionOptions(max_pages=12, max_file_size_bytes=4096)
+            first = rt.ingest_bytes("mock.pdf", payload, opts)
+            second = rt.ingest_bytes("mock.pdf", payload, opts)
+            self.assertIs(first, second)
+            self.assertEqual(fake_conv.convert.call_count, 1)
+            self.assertEqual(fake_conv.convert.call_args.kwargs["max_num_pages"], 12)
+            self.assertEqual(first.page_count, 2)
+            self.assertEqual(first.table_count, 1)
+
+    @unittest.skipUnless(rt.is_docling_available(), "requires optional `--extra ingest`")
+    def test_live_docling_integration(self) -> None:
+        samples = rt.list_sample_ingest_files()
+        pdf_doc = rt.ingest_file(samples["apollo_architecture_report.pdf"])
+        html_doc = rt.ingest_file(samples["rag_ops_brief.html"])
+        self.assertEqual(pdf_doc.engine, "docling")
+        self.assertEqual(pdf_doc.page_count, 2)
+        self.assertGreaterEqual(pdf_doc.table_count, 1)
+        for token in ("DOC-INGEST-402", "LAT-P99-18MS", "TABLE-SLICE-09", "DOCLING-TF-94"):
+            self.assertIn(token, pdf_doc.markdown)
+        self.assertIn("SLO-RERANK-30MS", html_doc.markdown)
+        audits = rt.audit_chunking_strategies(pdf_doc)
+        hybrid = next(a for a in audits if a.strategy_name == "Docling HybridChunker")
+        self.assertEqual(hybrid.intact_tables, 1)
+        self.assertEqual(hybrid.split_tables, 0)
 
 
 if __name__ == "__main__":

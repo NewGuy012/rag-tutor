@@ -338,7 +338,10 @@ def extract_naive_text_from_bytes(filename: str, data: bytes) -> str:
     if ext == ".pdf" and importlib.util.find_spec("pypdfium2") is not None:
         import pypdfium2 as pdfium
 
-        pdf = pdfium.PdfDocument(data)
+        try:
+            pdf = pdfium.PdfDocument(data)
+        except (pdfium.PdfiumError, OSError, RuntimeError, ValueError):
+            return ""
         try:
             pages: list[str] = []
             for p_idx in range(min(len(pdf), DEFAULT_MAX_PAGES)):
@@ -374,6 +377,20 @@ def _get_docling_converter(
     )
 
 
+@functools.lru_cache(maxsize=8)
+def _get_hybrid_chunker(max_tokens: int) -> Any:
+    from docling.chunking import HybridChunker
+    from docling_core.transforms.chunker.tokenizer.huggingface import (
+        HuggingFaceTokenizer,
+    )
+
+    tokenizer = HuggingFaceTokenizer.from_pretrained(
+        "sentence-transformers/all-MiniLM-L6-v2",
+        max_tokens=max_tokens,
+    )
+    return HybridChunker(tokenizer=tokenizer)
+
+
 _INGEST_CACHE: dict[tuple[Any, ...], IngestedDocument] = {}
 
 
@@ -381,6 +398,7 @@ def clear_ingestion_cache() -> None:
     """Clear bounded ingestion and converter caches."""
     _INGEST_CACHE.clear()
     _get_docling_converter.cache_clear()
+    _get_hybrid_chunker.cache_clear()
 
 
 def _build_ingested_doc(
@@ -594,9 +612,7 @@ def chunk_with_docling_hybrid(doc: IngestedDocument, max_tokens: int = 320) -> l
 
     if doc.docling_document is not None and is_docling_available():
         try:
-            from docling.chunking import HybridChunker
-
-            chunker = HybridChunker(max_tokens=max_tokens)
+            chunker = _get_hybrid_chunker(max_tokens)
             cursor, out = 0, []
             for raw_ch in chunker.chunk(dl_doc=doc.docling_document):
                 text = chunker.contextualize(chunk=raw_ch).strip()
