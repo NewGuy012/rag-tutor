@@ -1,0 +1,123 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 7 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 8 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+7 0 obj
+<< /Length 2786 >>
+stream
+BT /F1 8.5 Tf 1 0 0 1 48.0 760.0 Tm (APOLLO RAG INFRASTRUCTURE - INTERNAL ARCHITECTURE BRIEF) Tj ET
+0.6 w 48 752 m 564 752 l S
+BT /F2 15.5 Tf 1 0 0 1 48.0 724.0 Tm (Project Apollo: Stage-0 Ingestion and Retrieval Architecture) Tj ET
+BT /F1 10.0 Tf 1 0 0 1 48.0 704.0 Tm (Technical Reference Report - Layout Parsing, Table Extraction, and Latency Budgets) Tj ET
+0.4 w 304 450 m 304 682 l S
+BT /F2 11.0 Tf 1 0 0 1 48.0 668.0 Tm (1. Stage-0 Ingestion \(DOC-INGEST-402\)) Tj ET
+BT /F2 11.0 Tf 1 0 0 1 338.0 668.0 Tm (2. Latency Cutoff \(LAT-P99-18MS\)) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 653.0 Tm (Enterprise RAG corpora rarely arrive as clean) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 653.0 Tm (Once clean Markdown enters DuckDB, online) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 638.0 Tm (Markdown files. Most architecture briefs and) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 638.0 Tm (retrieval runs under strict tail latency) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 623.0 Tm (financial reports ship as multi-column PDFs) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 623.0 Tm (targets. Stage-1 Hybrid Search blends dense) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 608.0 Tm (with running headers, footers, and KPI tables.) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 608.0 Tm (cosine and BM25 within budget LAT-P99-18MS.) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 593.0 Tm (Under policy DOC-INGEST-402, naive stream) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 593.0 Tm (Keeping ingestion offline ensures heavy) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 578.0 Tm (extraction is prohibited on multi-column PDFs) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 578.0 Tm (layout and table models never add latency) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 563.0 Tm (because linear text dumps interleave left and) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 563.0 Tm (to live user queries. Stage-2 Cross-Encoder) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 548.0 Tm (right columns into broken sentences that) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 548.0 Tm (reranking narrows 15 candidates down to the) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 533.0 Tm (corrupt vector embeddings. Docling resolves) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 533.0 Tm (top 3 grounded passages. When peak confidence) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 518.0 Tm (reading order locally via layout models and) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 518.0 Tm (falls below 0.35, the abstention guardrail) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 503.0 Tm (TableFormer, exporting clean Markdown into) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 503.0 Tm (refuses cleanly instead of forcing Llama.app) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 48.0 488.0 Tm (DuckDB chunks without scrambling columns.) Tj ET
+BT /F1 9.2 Tf 1 0 0 1 338.0 488.0 Tm (to hallucinate from unrelated distractors.) Tj ET
+0.6 w 48 58 m 564 58 l S
+BT /F1 8.5 Tf 1 0 0 1 48.0 42.0 Tm (Confidential - Apollo Engineering - Page 1 of 2) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Length 2699 >>
+stream
+BT /F1 8.5 Tf 1 0 0 1 48.0 760.0 Tm (APOLLO RAG INFRASTRUCTURE - INTERNAL ARCHITECTURE BRIEF) Tj ET
+0.6 w 48 752 m 564 752 l S
+BT /F2 13.0 Tf 1 0 0 1 48.0 722.0 Tm (3. Parser and Table Extraction Benchmark Matrix) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 48.0 700.0 Tm (Internal benchmark comparing parser accuracy on multi-column PDFs and structured KPI tables:) Tj ET
+0.7 w
+48 682.0 m 564 682.0 l S
+48 658.0 m 564 658.0 l S
+48 634.0 m 564 634.0 l S
+48 610.0 m 564 610.0 l S
+48 586.0 m 564 586.0 l S
+48 562.0 m 564 562.0 l S
+48 682.0 m 48 562.0 l S
+218 682.0 m 218 562.0 l S
+305 682.0 m 305 562.0 l S
+410 682.0 m 410 562.0 l S
+564 682.0 m 564 562.0 l S
+BT /F2 9.5 Tf 1 0 0 1 54.0 665.5 Tm (Ingestion Strategy) Tj ET
+BT /F2 9.5 Tf 1 0 0 1 224.0 665.5 Tm (Table F1) Tj ET
+BT /F2 9.5 Tf 1 0 0 1 311.0 665.5 Tm (P95 Latency) Tj ET
+BT /F2 9.5 Tf 1 0 0 1 416.0 665.5 Tm (Config Code) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54.0 641.5 Tm (Raw Stream Extract) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 224.0 641.5 Tm (0.42) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 311.0 641.5 Tm (4 ms / page) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 416.0 641.5 Tm (TABLE-SLICE-09) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54.0 617.5 Tm (Docling \(No OCR\)) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 224.0 617.5 Tm (0.94) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 311.0 617.5 Tm (310 ms / page) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 416.0 617.5 Tm (DOCLING-TF-94) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54.0 593.5 Tm (Docling \(+ RapidOCR\)) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 224.0 593.5 Tm (0.95) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 311.0 593.5 Tm (890 ms / page) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 416.0 593.5 Tm (DOCLING-OCR-95) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 54.0 569.5 Tm (Local VLM Parse) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 224.0 569.5 Tm (0.91) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 311.0 569.5 Tm (2400 ms / page) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 416.0 569.5 Tm (VLM-LOCAL-91) Tj ET
+BT /F2 13.0 Tf 1 0 0 1 48.0 520.0 Tm (4. Operational Guardrails and Air-Gapped Weights) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 48.0 496.0 Tm (All ingestion pipelines in RAG Tutor enforce local-first security defaults before parsing:) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 48.0 479.0 Tm (- Remote URLs and path traversal are blocked; only local files or uploaded bytes are accepted.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 48.0 462.0 Tm (- Maximum payload size is capped at 15 MB and page count is capped at 50 pages per document.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 48.0 445.0 Tm (- OCR defaults to OFF \(do_ocr=False\) for fast born-digital PDFs and can be toggled on for scans.) Tj ET
+BT /F1 9.5 Tf 1 0 0 1 48.0 428.0 Tm (- Set DOCLING_ARTIFACTS_PATH to a local weights folder for fully offline air-gapped execution.) Tj ET
+0.6 w 48 58 m 564 58 l S
+BT /F1 8.5 Tf 1 0 0 1 48.0 42.0 Tm (Confidential - Apollo Engineering - Page 2 of 2) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000263 00000 n 
+0000000399 00000 n 
+0000000469 00000 n 
+0000000544 00000 n 
+0000003382 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+6133
+%%EOF

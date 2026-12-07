@@ -649,7 +649,7 @@ def _chunk_structure_preserving_fallback(
 
 
 def chunk_with_docling_hybrid(
-    doc: IngestedDocument, max_tokens: int = 160
+    doc: IngestedDocument, max_tokens: int = 320
 ) -> list[Chunk]:
     """Chunk an ingested document using Docling `HybridChunker` (or offline fallback)."""
     max_tokens = max(48, min(1024, int(max_tokens)))
@@ -690,7 +690,7 @@ def chunk_with_docling_hybrid(
             if msg not in doc.warnings:
                 doc.warnings.append(msg)
 
-    if doc.prebuilt_hybrid_chunks and max_tokens == 160:
+    if doc.prebuilt_hybrid_chunks and max_tokens == 320:
         return [
             Chunk(
                 chunk_id=i + 1,
@@ -710,9 +710,9 @@ def chunk_with_docling_hybrid(
 
 def audit_chunking_strategies(
     doc: IngestedDocument,
-    chunk_size: int = 450,
-    chunk_overlap: int = 60,
-    max_tokens: int = 160,
+    chunk_size: int = 380,
+    chunk_overlap: int = 50,
+    max_tokens: int = 320,
 ) -> list[ChunkingStrategyAudit]:
     """Compare Fixed, Markdown Section-Aware, and Docling HybridChunker on structure preservation."""
     tables = extract_markdown_tables(doc.markdown)
@@ -736,15 +736,15 @@ def audit_chunking_strategies(
         for rows in table_fingerprints:
             if rows and any(all(r in nc for r in rows) for nc in norm_chunks):
                 intact += 1
-            elif rows:
-                # HybridChunker serializes tables as key=value cell rows; check header+last-row cell tokens.
-                cells = [
+            elif len(rows) > 1:
+                # Match Docling HybridChunker triplet-serialized tables (row subject + data cells).
+                data_cells = [
                     cell.strip()
-                    for row in rows
+                    for row in rows[1:]
                     for cell in row.strip("|").split("|")
                     if len(cell.strip()) >= 3
                 ]
-                if cells and any(all(cell in nc for cell in cells) for nc in norm_chunks):
+                if data_cells and any(all(cell in nc for cell in data_cells) for nc in norm_chunks):
                     intact += 1
         split = max(0, len(table_fingerprints) - intact)
         with_headings = sum(

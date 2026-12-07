@@ -1,0 +1,41 @@
+{
+  "doc_source": "rag_ops_brief.html",
+  "source_format": ".html",
+  "docling_version": "2.156.0",
+  "file_size_bytes": 2888,
+  "page_count": 1,
+  "heading_count": 4,
+  "table_count": 1,
+  "code_block_count": 0,
+  "latency_ms": 13.5,
+  "ocr_enabled": false,
+  "table_structure_enabled": true,
+  "naive_text": "RAG Ops Brief: Embedding and Reranker SLO Targets \n \n \n \n \n \n Home | Docs | Billing | Careers | Status | Cookie Preferences | Sign In \n \n \n RAG Operations Brief: Ingestion, Embedding and Reranker SLOs \n\n 1. Boilerplate Removal Before Chunking \n \n Web pages and enterprise wiki exports frequently wrap core technical content in navigation bars,\n cookie notices, and legal footers. Naive HTML tag stripping merges those menus into Chunk #1,\n diluting BM25 term statistics and vector similarity. Structured HTML ingestion strips chrome\n elements and emits clean Markdown headings and tables under policy code HTML-CLEAN-204 .\n \n\n 2. Production Service Level Objectives (SLO Matrix) \n \n Every online RAG stage runs inside strict latency and recall budgets tracked by the reliability\n team across local Llama.app and embedded DuckDB deployments:\n \n \n \n \n Pipeline Stage \n Target P95 Latency \n Quality Floor \n SLO Code \n \n \n \n \n Stage-0 Docling Ingest (Offline) \n 350 ms / page \n Table F1 &gt;= 0.92 \n SLO-INGEST-350 \n \n \n Stage-1 Hybrid Vector + BM25 \n 15 ms / query \n Recall@15 &gt;= 0.95 \n SLO-EMB-384 \n \n \n Stage-2 Cross-Encoder Rerank \n 30 ms / 15 docs \n MRR@3 &gt;= 0.88 \n SLO-RERANK-30MS \n \n \n Abstention Guardrail Cutoff \n &lt; 1 ms \n True Refusal &gt;= 0.95 \n SLO-ABSTAIN-95 \n \n \n \n\n 3. Deployment Checklist \n \n Validate local-only file inputs and enforce size/page limits before invoking document parsers. \n Keep GFM tables atomic inside a single chunk so row headers stay paired with numeric values. \n Pin local model weights via DOCLING_ARTIFACTS_PATH for reproducible air-gapped runs. \n \n \n \n Copyright 2026 Apollo Internal Docs · Privacy Policy · Terms of Service · Sitemap · Do Not Sell",
+  "docling_markdown": "# RAG Operations Brief: Ingestion, Embedding and Reranker SLOs\n\n## 1. Boilerplate Removal Before Chunking\n\nWeb pages and enterprise wiki exports frequently wrap core technical content in navigation bars, cookie notices, and legal footers. Naive HTML tag stripping merges those menus into Chunk #1, diluting BM25 term statistics and vector similarity. Structured HTML ingestion strips chrome elements and emits clean Markdown headings and tables under policy code `HTML-CLEAN-204`.\n\n## 2. Production Service Level Objectives (SLO Matrix)\n\nEvery online RAG stage runs inside strict latency and recall budgets tracked by the reliability team across local `Llama.app` and embedded DuckDB deployments:\n\n| Pipeline Stage                   | Target P95 Latency   | Quality Floor        | SLO Code        |\n|----------------------------------|----------------------|----------------------|-----------------|\n| Stage-0 Docling Ingest (Offline) | 350 ms / page        | Table F1 >= 0.92     | SLO-INGEST-350  |\n| Stage-1 Hybrid Vector + BM25     | 15 ms / query        | Recall@15 >= 0.95    | SLO-EMB-384     |\n| Stage-2 Cross-Encoder Rerank     | 30 ms / 15 docs      | MRR@3 >= 0.88        | SLO-RERANK-30MS |\n| Abstention Guardrail Cutoff      | < 1 ms               | True Refusal >= 0.95 | SLO-ABSTAIN-95  |\n\n## 3. Deployment Checklist\n\n- Validate local-only file inputs and enforce size/page limits before invoking document parsers.\n- Keep GFM tables atomic inside a single chunk so row headers stay paired with numeric values.\n- Pin local model weights via `DOCLING_ARTIFACTS_PATH` for reproducible air-gapped runs.",
+  "hybrid_chunks": [
+    {
+      "section_title": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs > 1. Boilerplate Removal Before Chunking",
+      "text": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs\n1. Boilerplate Removal Before Chunking\nWeb pages and enterprise wiki exports frequently wrap core technical content in navigation bars, cookie notices, and legal footers. Naive HTML tag stripping merges those menus into Chunk #1, diluting BM25 term statistics and vector similarity. Structured HTML ingestion strips chrome elements and emits clean Markdown headings and tables under policy code \n```\nHTML-CLEAN-204\n```\n.",
+      "start_char": 107,
+      "end_char": 488
+    },
+    {
+      "section_title": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs > 2. Production Service Level Objectives (SLO Matrix)",
+      "text": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs\n2. Production Service Level Objectives (SLO Matrix)\nEvery online RAG stage runs inside strict latency and recall budgets tracked by the reliability team across local \n```\nLlama.app\n```\n and embedded DuckDB deployments:",
+      "start_char": 538,
+      "end_char": 704
+    },
+    {
+      "section_title": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs > 2. Production Service Level Objectives (SLO Matrix)",
+      "text": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs\n2. Production Service Level Objectives (SLO Matrix)\nStage-0 Docling Ingest (Offline), Target P95 Latency = 350 ms / page. Stage-0 Docling Ingest (Offline), Quality Floor = Table F1 >= 0.92. Stage-0 Docling Ingest (Offline), SLO Code = SLO-INGEST-350. Stage-1 Hybrid Vector + BM25, Target P95 Latency = 15 ms / query. Stage-1 Hybrid Vector + BM25, Quality Floor = Recall@15 >= 0.95. Stage-1 Hybrid Vector + BM25, SLO Code = SLO-EMB-384. Stage-2 Cross-Encoder Rerank, Target P95 Latency = 30 ms / 15 docs. Stage-2 Cross-Encoder Rerank, Quality Floor = MRR@3 >= 0.88. Stage-2 Cross-Encoder Rerank, SLO Code = SLO-RERANK-30MS. Abstention Guardrail Cutoff, Target P95 Latency = < 1 ms. Abstention Guardrail Cutoff, Quality Floor = True Refusal >= 0.95. Abstention Guardrail Cutoff, SLO Code = SLO-ABSTAIN-95",
+      "start_char": 538,
+      "end_char": 1288
+    },
+    {
+      "section_title": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs > 3. Deployment Checklist",
+      "text": "RAG Operations Brief: Ingestion, Embedding and Reranker SLOs\n3. Deployment Checklist\n- Validate local-only file inputs and enforce size/page limits before invoking document parsers.\n- Keep GFM tables atomic inside a single chunk so row headers stay paired with numeric values.\n- Pin local model weights via `DOCLING_ARTIFACTS_PATH` for reproducible air-gapped runs.",
+      "start_char": 1333,
+      "end_char": 1613
+    }
+  ]
+}

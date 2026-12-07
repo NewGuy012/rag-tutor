@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>RAG Ops Brief: Embedding and Reranker SLO Targets</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; color: #1e293b; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
+  </style>
+  <script>console.log("telemetry-beacon-ignored");</script>
+</head>
+<body>
+  <header>
+    <nav>Home | Docs | Billing | Careers | Status | Cookie Preferences | Sign In</nav>
+  </header>
+  <main>
+    <h1>RAG Operations Brief: Ingestion, Embedding and Reranker SLOs</h1>
+
+    <h2>1. Boilerplate Removal Before Chunking</h2>
+    <p>
+      Web pages and enterprise wiki exports frequently wrap core technical content in navigation bars,
+      cookie notices, and legal footers. Naive HTML tag stripping merges those menus into Chunk #1,
+      diluting BM25 term statistics and vector similarity. Structured HTML ingestion strips chrome
+      elements and emits clean Markdown headings and tables under policy code <code>HTML-CLEAN-204</code>.
+    </p>
+
+    <h2>2. Production Service Level Objectives (SLO Matrix)</h2>
+    <p>
+      Every online RAG stage runs inside strict latency and recall budgets tracked by the reliability
+      team across local <code>Llama.app</code> and embedded DuckDB deployments:
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Pipeline Stage</th>
+          <th>Target P95 Latency</th>
+          <th>Quality Floor</th>
+          <th>SLO Code</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Stage-0 Docling Ingest (Offline)</td>
+          <td>350 ms / page</td>
+          <td>Table F1 &gt;= 0.92</td>
+          <td>SLO-INGEST-350</td>
+        </tr>
+        <tr>
+          <td>Stage-1 Hybrid Vector + BM25</td>
+          <td>15 ms / query</td>
+          <td>Recall@15 &gt;= 0.95</td>
+          <td>SLO-EMB-384</td>
+        </tr>
+        <tr>
+          <td>Stage-2 Cross-Encoder Rerank</td>
+          <td>30 ms / 15 docs</td>
+          <td>MRR@3 &gt;= 0.88</td>
+          <td>SLO-RERANK-30MS</td>
+        </tr>
+        <tr>
+          <td>Abstention Guardrail Cutoff</td>
+          <td>&lt; 1 ms</td>
+          <td>True Refusal &gt;= 0.95</td>
+          <td>SLO-ABSTAIN-95</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Deployment Checklist</h2>
+    <ul>
+      <li>Validate local-only file inputs and enforce size/page limits before invoking document parsers.</li>
+      <li>Keep GFM tables atomic inside a single chunk so row headers stay paired with numeric values.</li>
+      <li>Pin local model weights via <code>DOCLING_ARTIFACTS_PATH</code> for reproducible air-gapped runs.</li>
+    </ul>
+  </main>
+  <footer>
+    Copyright 2026 Apollo Internal Docs · Privacy Policy · Terms of Service · Sitemap · Do Not Sell
+  </footer>
+</body>
+</html>

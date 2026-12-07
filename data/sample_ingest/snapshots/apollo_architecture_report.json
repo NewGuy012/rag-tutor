@@ -1,0 +1,47 @@
+{
+  "doc_source": "apollo_architecture_report.pdf",
+  "source_format": ".pdf",
+  "docling_version": "2.156.0",
+  "file_size_bytes": 6377,
+  "page_count": 2,
+  "heading_count": 5,
+  "table_count": 1,
+  "code_block_count": 0,
+  "latency_ms": 2780.6,
+  "ocr_enabled": false,
+  "table_structure_enabled": true,
+  "naive_text": "APOLLO RAG INFRASTRUCTURE - INTERNAL ARCHITECTURE BRIEF\r\nProject Apollo: Stage-0 Ingestion and Retrieval Architecture\r\nTechnical Reference Report - Layout Parsing, Table Extraction, and Latency Budgets\r\n1. Stage-0 Ingestion (DOC-INGEST-402) 2. Latency Cutoff (LAT-P99-18MS)\r\nEnterprise RAG corpora rarely arrive as clean Once clean Markdown enters DuckDB, online\r\nMarkdown files. Most architecture briefs and retrieval runs under strict tail latency\r\nfinancial reports ship as multi-column PDFs targets. Stage-1 Hybrid Search blends dense\r\nwith running headers, footers, and KPI tables. cosine and BM25 within budget LAT-P99-18MS.\r\nUnder policy DOC-INGEST-402, naive stream Keeping ingestion offline ensures heavy\r\nextraction is prohibited on multi-column PDFs layout and table models never add latency\r\nbecause linear text dumps interleave left and to live user queries. Stage-2 Cross-Encoder\r\nright columns into broken sentences that reranking narrows 15 candidates down to the\r\ncorrupt vector embeddings. Docling resolves top 3 grounded passages. When peak confidence\r\nreading order locally via layout models and falls below 0.35, the abstention guardrail\r\nTableFormer, exporting clean Markdown into refuses cleanly instead of forcing Llama.app\r\nDuckDB chunks without scrambling columns. to hallucinate from unrelated distractors.\r\nConfidential - Apollo Engineering - Page 1 of 2\n\nAPOLLO RAG INFRASTRUCTURE - INTERNAL ARCHITECTURE BRIEF\r\n3. Parser and Table Extraction Benchmark Matrix\r\nInternal benchmark comparing parser accuracy on multi-column PDFs and structured KPI tables:\r\nIngestion Strategy Table F1 P95 Latency Config Code\r\nRaw Stream Extract 0.42 4 ms / page TABLE-SLICE-09\r\nDocling (No OCR) 0.94 310 ms / page DOCLING-TF-94\r\nDocling (+ RapidOCR) 0.95 890 ms / page DOCLING-OCR-95\r\nLocal VLM Parse 0.91 2400 ms / page VLM-LOCAL-91\r\n4. Operational Guardrails and Air-Gapped Weights\r\nAll ingestion pipelines in RAG Tutor enforce local-first security defaults before parsing:\r\n- Remote URLs and path traversal are blocked; only local files or uploaded bytes are accepted.\r\n- Maximum payload size is capped at 15 MB and page count is capped at 50 pages per document.\r\n- OCR defaults to OFF (do_ocr=False) for fast born-digital PDFs and can be toggled on for scans.\r\n- Set DOCLING_ARTIFACTS_PATH to a local weights folder for fully offline air-gapped execution.\r\nConfidential - Apollo Engineering - Page 2 of 2",
+  "docling_markdown": "## Project Apollo: Stage-0 Ingestion and Retrieval Architecture\n\nTechnical Reference Report - Layout Parsing, Table Extraction, and Latency Budgets\n\n## 1. Stage-0 Ingestion (DOC-INGEST-402)\n\nEnterprise RAG corpora rarely arrive as clean Markdown files. Most architecture briefs and financial reports ship as multi-column PDFs with running headers, footers, and KPI tables. Under policy DOC-INGEST-402, naive stream extraction is prohibited on multi-column PDFs because linear text dumps interleave left and right columns into broken sentences that corrupt vector embeddings. Docling resolves reading order locally via layout models and TableFormer, exporting clean Markdown into DuckDB chunks without scrambling columns.\n\n## 2. Latency Cutoff (LAT-P99-18MS)\n\nOnce clean Markdown enters DuckDB, online retrieval runs under strict tail latency targets. Stage-1 Hybrid Search blends dense cosine and BM25 within budget LAT-P99-18MS. Keeping ingestion offline ensures heavy layout and table models never add latency to live user queries. Stage-2 Cross-Encoder reranking narrows 15 candidates down to the top 3 grounded passages. When peak confidence falls below 0.35, the abstention guardrail refuses cleanly instead of forcing Llama.app to hallucinate from unrelated distractors.\n\n## 3. Parser and Table Extraction Benchmark Matrix\n\nInternal benchmark comparing parser accuracy on multi-column PDFs and structured KPI tables:\n\n| Ingestion Strategy   |   Table F1 | P95 Latency    | Config Code    |\n|----------------------|------------|----------------|----------------|\n| Raw Stream Extract   |       0.42 | 4 ms / page    | TABLE-SLICE-09 |\n| Docling (No OCR)     |       0.94 | 310 ms / page  | DOCLING-TF-94  |\n| Docling (+ RapidOCR) |       0.95 | 890 ms / page  | DOCLING-OCR-95 |\n| Local VLM Parse      |       0.91 | 2400 ms / page | VLM-LOCAL-91   |\n\n## 4. Operational Guardrails and Air-Gapped Weights\n\nAll ingestion pipelines in RAG Tutor enforce local-first security defaults before parsing:\n\n- Remote URLs and path traversal are blocked; only local files or uploaded bytes are accepted.\n- Maximum payload size is capped at 15 MB and page count is capped at 50 pages per document.\n- OCR defaults to OFF (do\\_ocr=False) for fast born-digital PDFs and can be toggled on for scans.\n- Set DOCLING\\_ARTIFACTS\\_PATH to a local weights folder for fully offline air-gapped execution.",
+  "hybrid_chunks": [
+    {
+      "section_title": "Project Apollo: Stage-0 Ingestion and Retrieval Architecture",
+      "text": "Project Apollo: Stage-0 Ingestion and Retrieval Architecture\nTechnical Reference Report - Layout Parsing, Table Extraction, and Latency Budgets",
+      "start_char": 65,
+      "end_char": 147
+    },
+    {
+      "section_title": "1. Stage-0 Ingestion (DOC-INGEST-402)",
+      "text": "1. Stage-0 Ingestion (DOC-INGEST-402)\nEnterprise RAG corpora rarely arrive as clean Markdown files. Most architecture briefs and financial reports ship as multi-column PDFs with running headers, footers, and KPI tables. Under policy DOC-INGEST-402, naive stream extraction is prohibited on multi-column PDFs because linear text dumps interleave left and right columns into broken sentences that corrupt vector embeddings. Docling resolves reading order locally via layout models and TableFormer, exporting clean Markdown into DuckDB chunks without scrambling columns.",
+      "start_char": 191,
+      "end_char": 720
+    },
+    {
+      "section_title": "2. Latency Cutoff (LAT-P99-18MS)",
+      "text": "2. Latency Cutoff (LAT-P99-18MS)\nOnce clean Markdown enters DuckDB, online retrieval runs under strict tail latency targets. Stage-1 Hybrid Search blends dense cosine and BM25 within budget LAT-P99-18MS. Keeping ingestion offline ensures heavy layout and table models never add latency to live user queries. Stage-2 Cross-Encoder reranking narrows 15 candidates down to the top 3 grounded passages. When peak confidence falls below 0.35, the abstention guardrail refuses cleanly instead of forcing Llama.app to hallucinate from unrelated distractors.",
+      "start_char": 759,
+      "end_char": 1276
+    },
+    {
+      "section_title": "3. Parser and Table Extraction Benchmark Matrix",
+      "text": "3. Parser and Table Extraction Benchmark Matrix\nInternal benchmark comparing parser accuracy on multi-column PDFs and structured KPI tables:\nRaw Stream Extract, Table F1 = 0.42. Raw Stream Extract, P95 Latency = 4 ms / page. Raw Stream Extract, Config Code = TABLE-SLICE-09. Docling (No OCR), Table F1 = 0.94. Docling (No OCR), P95 Latency = 310 ms / page. Docling (No OCR), Config Code = DOCLING-TF-94. Docling (+ RapidOCR), Table F1 = 0.95. Docling (+ RapidOCR), P95 Latency = 890 ms / page. Docling (+ RapidOCR), Config Code = DOCLING-OCR-95. Local VLM Parse, Table F1 = 0.91. Local VLM Parse, P95 Latency = 2400 ms / page. Local VLM Parse, Config Code = VLM-LOCAL-91",
+      "start_char": 1330,
+      "end_char": 1952
+    },
+    {
+      "section_title": "4. Operational Guardrails and Air-Gapped Weights",
+      "text": "4. Operational Guardrails and Air-Gapped Weights\nAll ingestion pipelines in RAG Tutor enforce local-first security defaults before parsing:\n- Remote URLs and path traversal are blocked; only local files or uploaded bytes are accepted.\n- Maximum payload size is capped at 15 MB and page count is capped at 50 pages per document.\n- OCR defaults to OFF (do_ocr=False) for fast born-digital PDFs and can be toggled on for scans.\n- Set DOCLING_ARTIFACTS_PATH to a local weights folder for fully offline air-gapped execution.",
+      "start_char": 1910,
+      "end_char": 2380
+    }
+  ]
+}
