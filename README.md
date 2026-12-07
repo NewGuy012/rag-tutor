@@ -121,6 +121,31 @@ Compose pre-retrieval query expansion (`HyDE` / Multi-Query), Knowledge Graph tr
 
 ![Modular RAG Composer with HyDE, Knowledge Graph Traversal, and Convex Blend in Notebook 5](assets/screenshots/05-modular-composer.png)
 
+### 7. Evaluation & Guardrails — Abstention Cutoff Sweep ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
+Calibrate retrieval confidence thresholds on out-of-corpus traps to trigger clean abstentions and trace retention vs. refusal trade-offs across the 15-case benchmark.
+
+![Abstention Cutoff Guardrail and Retention vs Refusal Sweep Curve in Notebook 6](assets/screenshots/06-abstention-guardrail.png)
+
+### 8. Evaluation & Guardrails — IR Leaderboard & RAG Triad ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
+Benchmark your custom pipeline against four baselines on Recall@K, MRR, nDCG@K, Abstention Accuracy, and **The RAG Triad**.
+
+![Pipeline Evaluation Leaderboard and RAG Triad Evaluation Scorecard in Notebook 6](assets/screenshots/06-evaluation-guardrails.png)
+
+### 9. Stage-0 Ingestion — Naive vs. Layout-Aware Docling Parsing ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
+Compare interleaved raw PDF text dumps against local `docling-slim` layout analysis and **TableFormer** Markdown extraction.
+
+![Naive Raw PDF Extraction vs Layout-Aware Docling Markdown in Notebook 7](assets/screenshots/07-docling-ingestion.png)
+
+### 10. Stage-0 Ingestion — Structure-Aware Chunking Audit ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
+Audit Fixed-Window, Markdown Section-Aware, and Docling `HybridChunker` side by side on table integrity and heading provenance.
+
+![Stage-0 Ingestion and 3-Way Structure-Aware Chunking Audit in Notebook 7](assets/screenshots/07-chunking-audit.png)
+
+### 11. Stage-0 Ingestion — Downstream RAG Proof ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
+Query both indexes live in DuckDB with `Llama.app` to verify how preserving tables rescues exact metric lookups (`TABLE-SLICE-09` vs. `DOCLING-TF-94`).
+
+![Downstream DuckDB RAG Comparison of Naive Index vs Docling Index in Notebook 7](assets/screenshots/07-rag-proof.png)
+
 ---
 
 ## 📁 Project Structure
