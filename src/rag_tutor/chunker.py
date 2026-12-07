@@ -126,6 +126,20 @@ def chunk_fixed_character(
     return chunks
 
 
+def iter_markdown_sections(text: str) -> list[tuple[str, int, int]]:
+    """Return `(section_title, start_char, end_char)` spans split by `#`..`###` headings."""
+    headings = extract_markdown_headings(text)
+    if not headings:
+        return [("Introduction", 0, len(text))]
+    bounds: list[tuple[str, int, int]] = []
+    if headings[0][0] > 0:
+        bounds.append(("Introduction", 0, headings[0][0]))
+    for idx, (pos, title) in enumerate(headings):
+        end_pos = headings[idx + 1][0] if idx + 1 < len(headings) else len(text)
+        bounds.append((title, pos, end_pos))
+    return bounds
+
+
 def chunk_markdown_sections(
     text: str,
     max_chunk_size: int = 550,
@@ -136,17 +150,7 @@ def chunk_markdown_sections(
     if not text.strip():
         return []
     max_chunk_size = max(60, int(max_chunk_size))
-    headings = extract_markdown_headings(text)
-
-    bounds: list[tuple[str, int, int]] = []
-    if not headings:
-        bounds.append(("Introduction", 0, len(text)))
-    else:
-        if headings[0][0] > 0:
-            bounds.append(("Introduction", 0, headings[0][0]))
-        for idx, (pos, title) in enumerate(headings):
-            end_pos = headings[idx + 1][0] if idx + 1 < len(headings) else len(text)
-            bounds.append((title, pos, end_pos))
+    bounds = iter_markdown_sections(text)
 
     chunks: list[Chunk] = []
     department, updated_year = infer_doc_metadata(doc_source)

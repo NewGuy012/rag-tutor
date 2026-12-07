@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import importlib.metadata
@@ -24,6 +25,7 @@ from .chunker import (
     chunk_document,
     extract_markdown_headings,
     infer_doc_metadata,
+    iter_markdown_sections,
 )
 
 DOCLING_INSTALL_HINT = "uv run --extra ingest marimo edit notebooks/07_document_ingestion.py"
@@ -46,11 +48,11 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 class DoclingNotInstalledError(RuntimeError):
-    """Raised when a format or feature requires the optional `ingest` extra."""
+    """Raised when a format or OCR option requires an optional extra."""
 
 
 class IngestionValidationError(ValueError):
-    """Raised when an input fails local-only, magic-byte, or size guardrails."""
+    """Raised when input fails local-only, signature, archive, or size guardrails."""
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,6 @@ class IngestedDocument:
     page_count: int
     heading_count: int
     table_count: int
-    code_block_count: int
     latency_ms: float
     ocr_enabled: bool = False
     table_structure_enabled: bool = True
@@ -98,7 +99,7 @@ class IngestedDocument:
 
 @dataclass(frozen=True)
 class ChunkingStrategyAudit:
-    """Side-by-side structural quality metrics for a chunking strategy."""
+    """Structural quality comparison metrics for a chunking strategy."""
 
     strategy_name: str
     chunk_count: int
@@ -110,7 +111,7 @@ class ChunkingStrategyAudit:
 
 
 def is_docling_available() -> bool:
-    """Return True if `docling` (via `docling-slim`) is importable without loading it."""
+    """Return True if `docling` is importable without loading PyTorch."""
     return importlib.util.find_spec("docling") is not None
 
 
@@ -132,17 +133,14 @@ def get_docling_version() -> str | None:
 def _validate_filename(name: str) -> tuple[str, str]:
     raw = str(name or "").strip()
     if not raw or _URL_SCHEME_RE.match(raw):
-        raise IngestionValidationError(
-            f"Remote URLs are blocked; provide a local filename instead: {raw!r}"
-        )
+        raise IngestionValidationError(f"Remote URLs are blocked; use a local file: {raw!r}")
     if any(ord(c) < 32 for c in raw) or ".." in re.split(r"[/\\]", raw):
         raise IngestionValidationError(f"Unsafe filename rejected: {raw!r}")
     safe_name = Path(raw.replace("\\", "/")).name
     ext = Path(safe_name).suffix.lower()
     if ext not in DOCLING_EXTENSIONS:
-        allowed = ", ".join(sorted(DOCLING_EXTENSIONS))
         raise IngestionValidationError(
-            f"Unsupported extension {ext or '(none)'!r}; allowed: {allowed}."
+            f"Unsupported extension {ext or '(none)'!r}; allowed: {', '.join(sorted(DOCLING_EXTENSIONS))}."
         )
     return safe_name, ext
 
@@ -152,161 +150,147 @@ def _validate_payload(ext: str, data: bytes, max_bytes: int) -> None:
         raise IngestionValidationError("Uploaded file is empty.")
     if len(data) > max_bytes:
         raise IngestionValidationError(
-            f"File size ({len(data):,} bytes) exceeds safety limit ({max_bytes:,} bytes)."
+            f"File size ({len(data):,} bytes) exceeds limit ({max_bytes:,} bytes)."
         )
     if ext == ".pdf" and b"%PDF-" not in data[:1024]:
-        raise IngestionValidationError("Invalid PDF signature (missing `%PDF-` header).")
+        raise IngestionValidationError("Invalid PDF signature (missing `%PDF-`).")
     if ext == ".docx":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = zf.infolist()
                 if len(infos) > _MAX_ZIP_MEMBERS:
-                    raise IngestionValidationError("DOCX archive exceeds safe member limit.")
-                total_uncompressed = sum(info.file_size for info in infos)
-                limit = min(_MAX_ZIP_UNCOMPRESSED_BYTES, max_bytes * 4)
-                if total_uncompressed > limit:
+                    raise IngestionValidationError("DOCX archive exceeds member limit.")
+                total = sum(info.file_size for info in infos)
+                if total > min(_MAX_ZIP_UNCOMPRESSED_BYTES, max_bytes * 4):
                     raise IngestionValidationError(
-                        f"DOCX uncompressed size ({total_uncompressed:,} bytes) exceeds safety limit."
+                        f"DOCX uncompressed size ({total:,} bytes) exceeds limit."
                     )
-                names = {info.filename for info in infos}
-                if "word/document.xml" not in names:
+                if "word/document.xml" not in {info.filename for info in infos}:
                     raise IngestionValidationError("Invalid DOCX archive (missing `word/document.xml`).")
         except zipfile.BadZipFile as exc:
             raise IngestionValidationError("Invalid DOCX file (corrupt ZIP container).") from exc
 
 
 def _resolve_artifacts_path(artifacts_path: str | Path | None) -> Path | None:
-    raw = str(artifacts_path).strip() if artifacts_path is not None else os.environ.get("DOCLING_ARTIFACTS_PATH", "").strip()
+    raw = (
+        str(artifacts_path).strip()
+        if artifacts_path is not None
+        else os.environ.get("DOCLING_ARTIFACTS_PATH", "").strip()
+    )
     if not raw:
         return None
     if _URL_SCHEME_RE.match(raw) or any(ord(c) < 32 for c in raw):
         raise IngestionValidationError(f"Invalid artifacts_path: {raw!r}")
     resolved = Path(raw).expanduser().resolve()
     if not resolved.is_dir():
-        raise IngestionValidationError(f"artifacts_path does not exist or is not a directory: {raw!r}")
+        raise IngestionValidationError(f"artifacts_path is not an existing directory: {raw!r}")
     return resolved
 
 
 class _HTMLToMarkdownParser(HTMLParser):
-    """Lightweight stdlib HTML-to-Markdown converter stripping boilerplate chrome."""
+    """Stdlib HTML-to-Markdown converter stripping nav/script/footer boilerplate."""
 
-    _SKIP_TAGS = frozenset({"script", "style", "nav", "header", "footer", "noscript", "svg"})
-    _HEADING_MAP = {"h1": "#", "h2": "##", "h3": "###", "h4": "###"}
+    _SKIP = frozenset({"script", "style", "nav", "header", "footer", "noscript", "svg"})
+    _HEADINGS = {"h1": "#", "h2": "##", "h3": "###", "h4": "###"}
+    _BLOCKS = frozenset({"p", "div", "section", "article", "br"})
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self._skip_depth = 0
-        self._blocks: list[str] = []
+        self._skip = 0
+        self._out: list[str] = []
         self._buf: list[str] = []
-        self._heading_prefix: str | None = None
+        self._prefix = ""
         self._in_pre = False
-        self._in_li = False
-        self._in_table = False
-        self._rows: list[list[str]] = []
-        self._cur_row: list[str] | None = None
-        self._cell_buf: list[str] | None = None
+        self._rows: list[list[str]] | None = None
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
 
-    def _flush_buf(self) -> None:
-        text = "".join(self._buf)
+    def _flush(self) -> None:
+        raw = "".join(self._buf)
         self._buf.clear()
         if self._in_pre:
-            cleaned = text.strip("\n")
-            if cleaned:
-                self._blocks.append(f"```\n{cleaned}\n```")
+            if cleaned := raw.strip("\n"):
+                self._out.append(f"```\n{cleaned}\n```")
             return
-        cleaned = _WS_RE.sub(" ", text).strip()
-        if not cleaned:
-            return
-        if self._heading_prefix:
-            self._blocks.append(f"{self._heading_prefix} {cleaned}")
-        elif self._in_li:
-            self._blocks.append(f"- {cleaned}")
-        else:
-            self._blocks.append(cleaned)
+        if cleaned := _WS_RE.sub(" ", raw).strip():
+            self._out.append(f"{self._prefix}{cleaned}")
 
     def _flush_table(self) -> None:
-        rows = [r for r in self._rows if any(cell.strip() for cell in r)]
-        self._rows.clear()
+        rows = [r for r in (self._rows or ()) if any(c.strip() for c in r)]
+        self._rows = None
         if not rows:
             return
-        width = max(len(r) for r in rows)
-        norm = [r + [""] * (width - len(r)) for r in rows]
-        lines = [
-            "| " + " | ".join(norm[0]) + " |",
-            "| " + " | ".join("---" for _ in range(width)) + " |",
-            *("| " + " | ".join(r) + " |" for r in norm[1:]),
-        ]
-        self._blocks.append("\n".join(lines))
+        w = max(len(r) for r in rows)
+        norm = [r + [""] * (w - len(r)) for r in rows]
+        self._out.append(
+            "\n".join(
+                [
+                    "| " + " | ".join(norm[0]) + " |",
+                    "| " + " | ".join("---" for _ in range(w)) + " |",
+                    *("| " + " | ".join(r) + " |" for r in norm[1:]),
+                ]
+            )
+        )
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
-        if t in self._SKIP_TAGS:
-            self._skip_depth += 1
+        if t in self._SKIP:
+            self._skip += 1
             return
-        if self._skip_depth:
+        if self._skip:
             return
-        if t in self._HEADING_MAP:
-            self._flush_buf()
-            self._heading_prefix = self._HEADING_MAP[t]
-        elif t == "pre":
-            self._flush_buf()
-            self._in_pre = True
+        if t in self._HEADINGS:
+            self._flush()
+            self._prefix = f"{self._HEADINGS[t]} "
         elif t == "li":
-            self._flush_buf()
-            self._in_li = True
+            self._flush()
+            self._prefix = "- "
+        elif t == "pre":
+            self._flush()
+            self._in_pre = True
         elif t == "table":
-            self._flush_buf()
-            self._in_table = True
+            self._flush()
             self._rows = []
-        elif t == "tr" and self._in_table:
-            self._cur_row = []
-        elif t in ("th", "td") and self._cur_row is not None:
-            self._cell_buf = []
-        elif t in ("p", "div", "section", "article", "br"):
-            self._flush_buf()
+        elif t == "tr" and self._rows is not None:
+            self._row = []
+        elif t in ("th", "td") and self._row is not None:
+            self._cell = []
+        elif t in self._BLOCKS:
+            self._flush()
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in self._SKIP_TAGS:
-            self._skip_depth = max(0, self._skip_depth - 1)
+        if t in self._SKIP:
+            self._skip = max(0, self._skip - 1)
             return
-        if self._skip_depth:
+        if self._skip:
             return
-        if t in self._HEADING_MAP:
-            self._flush_buf()
-            self._heading_prefix = None
+        if t in self._HEADINGS or t == "li":
+            self._flush()
+            self._prefix = ""
         elif t == "pre":
-            self._flush_buf()
+            self._flush()
             self._in_pre = False
-        elif t == "li":
-            self._flush_buf()
-            self._in_li = False
-        elif t in ("th", "td") and self._cell_buf is not None and self._cur_row is not None:
-            cell = _WS_RE.sub(" ", "".join(self._cell_buf)).strip().replace("|", r"\|")
-            self._cur_row.append(cell)
-            self._cell_buf = None
-        elif t == "tr" and self._cur_row is not None:
-            self._rows.append(self._cur_row)
-            self._cur_row = None
-        elif t == "table" and self._in_table:
+        elif t in ("th", "td") and self._cell is not None and self._row is not None:
+            self._row.append(_WS_RE.sub(" ", "".join(self._cell)).strip().replace("|", r"\|"))
+            self._cell = None
+        elif t == "tr" and self._row is not None and self._rows is not None:
+            self._rows.append(self._row)
+            self._row = None
+        elif t == "table" and self._rows is not None:
             self._flush_table()
-            self._in_table = False
-        elif t in ("p", "div", "section", "article"):
-            self._flush_buf()
+        elif t in self._BLOCKS:
+            self._flush()
 
     def handle_data(self, data: str) -> None:
-        if self._skip_depth:
-            return
-        if self._cell_buf is not None:
-            self._cell_buf.append(data)
-        else:
-            self._buf.append(data)
+        if not self._skip:
+            (self._cell if self._cell is not None else self._buf).append(data)
 
     def to_markdown(self) -> str:
-        self._flush_buf()
-        if self._in_table:
+        self._flush()
+        if self._rows is not None:
             self._flush_table()
-        return _BLANK_LINES_RE.sub("\n\n", "\n\n".join(self._blocks)).strip()
+        return _BLANK_LINES_RE.sub("\n\n", "\n\n".join(self._out)).strip()
 
 
 def _html_to_markdown(raw_html: str) -> str:
@@ -317,8 +301,7 @@ def _html_to_markdown(raw_html: str) -> str:
 
 
 def _strip_html_naive(raw_html: str) -> str:
-    """Naive flat tag-stripping that preserves nav/footer boilerplate and breaks tables."""
-    no_scripts = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
+    no_scripts = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
     return _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", no_scripts)).strip()
 
 
@@ -326,46 +309,27 @@ def extract_markdown_tables(text: str) -> list[str]:
     """Return all GFM Markdown table blocks outside fenced code blocks."""
     tables: list[str] = []
     lines = text.splitlines()
-    active_fence: str | None = None
-    idx, n = 0, len(lines)
-    while idx < n:
-        line = lines[idx]
-        if m := _FENCE_RE.match(line):
-            marker = m.group(1)[0]
-            active_fence = None if active_fence == marker else (active_fence or marker)
-            idx += 1
+    fence: str | None = None
+    i, n = 0, len(lines)
+    while i < n:
+        if m := _FENCE_RE.match(lines[i]):
+            ch = m.group(1)[0]
+            fence = None if fence == ch else (fence or ch)
+            i += 1
             continue
-        if (
-            active_fence is None
-            and "|" in line
-            and idx + 1 < n
-            and _TABLE_SEP_RE.match(lines[idx + 1])
-        ):
-            start = idx
-            idx += 2
-            while idx < n and "|" in lines[idx] and lines[idx].strip():
-                idx += 1
-            tables.append("\n".join(lines[start:idx]).strip())
+        if fence is None and "|" in lines[i] and i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1]):
+            start = i
+            i += 2
+            while i < n and "|" in lines[i] and lines[i].strip():
+                i += 1
+            tables.append("\n".join(lines[start:i]).strip())
             continue
-        idx += 1
+        i += 1
     return tables
 
 
-def _count_code_blocks(text: str) -> int:
-    count, active = 0, None
-    for line in text.splitlines():
-        if m := _FENCE_RE.match(line):
-            ch = m.group(1)[0]
-            if active is None:
-                active = ch
-                count += 1
-            elif active == ch:
-                active = None
-    return count
-
-
 def extract_naive_text_from_bytes(filename: str, data: bytes) -> str:
-    """Extract unformatted naive text (for side-by-side Naive vs. Docling comparison)."""
+    """Extract unformatted baseline text for Naive vs. Docling comparison."""
     _, ext = _validate_filename(filename)
     if ext in (".html", ".htm"):
         return _strip_html_naive(data.decode("utf-8", errors="replace"))
@@ -405,12 +369,7 @@ def _get_docling_converter(
         do_table_structure=do_table_structure,
     )
     return DocumentConverter(
-        allowed_formats=[
-            InputFormat.PDF,
-            InputFormat.DOCX,
-            InputFormat.HTML,
-            InputFormat.MD,
-        ],
+        allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.HTML, InputFormat.MD],
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_opts)},
     )
 
@@ -424,10 +383,41 @@ def clear_ingestion_cache() -> None:
     _get_docling_converter.cache_clear()
 
 
-def _cache_put(key: tuple[Any, ...], doc: IngestedDocument) -> None:
-    if key not in _INGEST_CACHE and len(_INGEST_CACHE) >= _MAX_INGEST_CACHE:
-        _INGEST_CACHE.pop(next(iter(_INGEST_CACHE)))
-    _INGEST_CACHE[key] = doc
+def _build_ingested_doc(
+    *,
+    doc_source: str,
+    markdown: str,
+    engine: str,
+    source_format: str,
+    file_size_bytes: int,
+    page_count: int = 1,
+    latency_ms: float = 0.0,
+    table_count: int | None = None,
+    ocr_enabled: bool = False,
+    table_structure_enabled: bool = True,
+    is_snapshot: bool = False,
+    naive_text: str = "",
+    docling_document: Any = None,
+    prebuilt_hybrid_chunks: list[Chunk] | None = None,
+) -> IngestedDocument:
+    md_tables = len(extract_markdown_tables(markdown))
+    return IngestedDocument(
+        doc_source=doc_source,
+        markdown=markdown,
+        engine=engine,
+        source_format=source_format,
+        file_size_bytes=file_size_bytes,
+        page_count=max(1, int(page_count)),
+        heading_count=len(extract_markdown_headings(markdown)),
+        table_count=max(md_tables, int(table_count or 0)),
+        latency_ms=round(float(latency_ms), 1),
+        ocr_enabled=ocr_enabled,
+        table_structure_enabled=table_structure_enabled,
+        is_snapshot=is_snapshot,
+        naive_text=naive_text,
+        docling_document=docling_document,
+        prebuilt_hybrid_chunks=list(prebuilt_hybrid_chunks or ()),
+    )
 
 
 def _run_docling(
@@ -446,41 +436,28 @@ def _run_docling(
 
     t0 = time.perf_counter()
     converter = _get_docling_converter(
-        opts.do_ocr,
-        opts.do_table_structure,
-        str(artifacts_path) if artifacts_path else None,
+        opts.do_ocr, opts.do_table_structure, str(artifacts_path) if artifacts_path else None
     )
-    stream = DocumentStream(name=safe_name, stream=io.BytesIO(data))
     result = converter.convert(
-        stream,
+        DocumentStream(name=safe_name, stream=io.BytesIO(data)),
         max_num_pages=max(1, int(opts.max_pages)),
         max_file_size=max(1024, int(opts.max_file_size_bytes)),
     )
     dl_doc = result.document
-    markdown = str(dl_doc.export_to_markdown() or "").strip()
-    pages_attr = getattr(dl_doc, "pages", None)
-    page_count = len(pages_attr) if isinstance(pages_attr, (dict, list, tuple)) and pages_attr else 1
-    tables_attr = getattr(dl_doc, "tables", None)
-    table_count = (
-        len(tables_attr)
-        if isinstance(tables_attr, (list, tuple))
-        else len(extract_markdown_tables(markdown))
-    )
-    naive_text = extract_naive_text_from_bytes(safe_name, data)
-    return IngestedDocument(
+    pages = getattr(dl_doc, "pages", None)
+    tables = getattr(dl_doc, "tables", None)
+    return _build_ingested_doc(
         doc_source=safe_name,
-        markdown=markdown,
+        markdown=str(dl_doc.export_to_markdown() or "").strip(),
         engine="docling",
         source_format=ext,
         file_size_bytes=len(data),
-        page_count=page_count,
-        heading_count=len(extract_markdown_headings(markdown)),
-        table_count=max(table_count, len(extract_markdown_tables(markdown))),
-        code_block_count=_count_code_blocks(markdown),
-        latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+        page_count=len(pages) if isinstance(pages, (dict, list, tuple)) and pages else 1,
+        table_count=len(tables) if isinstance(tables, (list, tuple)) else 0,
+        latency_ms=(time.perf_counter() - t0) * 1000.0,
         ocr_enabled=opts.do_ocr,
         table_structure_enabled=opts.do_table_structure,
-        naive_text=naive_text,
+        naive_text=extract_naive_text_from_bytes(safe_name, data),
         docling_document=dl_doc,
     )
 
@@ -490,20 +467,18 @@ def ingest_bytes(
     data: bytes,
     options: IngestionOptions | None = None,
 ) -> IngestedDocument:
-    """Ingest local uploaded bytes into normalized Markdown + diagnostics."""
+    """Ingest local uploaded bytes into normalized Markdown and diagnostics."""
     opts = options or IngestionOptions()
     safe_name, ext = _validate_filename(filename)
     _validate_payload(ext, data, max(1024, int(opts.max_file_size_bytes)))
     artifacts_path = _resolve_artifacts_path(opts.artifacts_path)
 
-    use_docling = (
-        ext in (".pdf", ".docx")
-        or (ext in (".html", ".htm") and opts.prefer_docling_for_html and is_docling_available())
+    use_docling = ext in (".pdf", ".docx") or (
+        ext in (".html", ".htm") and opts.prefer_docling_for_html and is_docling_available()
     )
-    digest = hashlib.sha256(data).hexdigest()
     cache_key = (
         safe_name,
-        digest,
+        hashlib.sha256(data).hexdigest(),
         use_docling,
         opts.do_ocr,
         opts.do_table_structure,
@@ -518,31 +493,20 @@ def ingest_bytes(
     else:
         t0 = time.perf_counter()
         raw_text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").strip()
-        if ext in (".html", ".htm"):
-            markdown = _html_to_markdown(raw_text)
-            naive_text = _strip_html_naive(raw_text)
-            engine = "native-html"
-        else:
-            markdown = raw_text
-            naive_text = raw_text
-            engine = "native-markdown" if ext in (".md", ".markdown") else "native-text"
-        doc = IngestedDocument(
+        is_html = ext in (".html", ".htm")
+        doc = _build_ingested_doc(
             doc_source=safe_name,
-            markdown=markdown,
-            engine=engine,
+            markdown=_html_to_markdown(raw_text) if is_html else raw_text,
+            engine="native-html" if is_html else ("native-markdown" if ext in (".md", ".markdown") else "native-text"),
             source_format=ext,
             file_size_bytes=len(data),
-            page_count=1,
-            heading_count=len(extract_markdown_headings(markdown)),
-            table_count=len(extract_markdown_tables(markdown)),
-            code_block_count=_count_code_blocks(markdown),
-            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
-            ocr_enabled=False,
-            table_structure_enabled=True,
-            naive_text=naive_text,
+            latency_ms=(time.perf_counter() - t0) * 1000.0,
+            naive_text=_strip_html_naive(raw_text) if is_html else raw_text,
         )
 
-    _cache_put(cache_key, doc)
+    if cache_key not in _INGEST_CACHE and len(_INGEST_CACHE) >= _MAX_INGEST_CACHE:
+        _INGEST_CACHE.pop(next(iter(_INGEST_CACHE)))
+    _INGEST_CACHE[cache_key] = doc
     return doc
 
 
@@ -565,7 +529,7 @@ def ingest_file(
     max_bytes = max(1024, int(opts.max_file_size_bytes))
     if st.st_size > max_bytes:
         raise IngestionValidationError(
-            f"File size ({st.st_size:,} bytes) exceeds safety limit ({max_bytes:,} bytes)."
+            f"File size ({st.st_size:,} bytes) exceeds limit ({max_bytes:,} bytes)."
         )
     return ingest_bytes(file_path.name, file_path.read_bytes(), options=opts)
 
@@ -583,33 +547,19 @@ def _locate_span(full_text: str, snippet: str, search_from: int = 0) -> tuple[in
     return idx, min(len(full_text), idx + len(probe))
 
 
-def _chunk_structure_preserving_fallback(
-    markdown: str, max_tokens: int, doc_source: str
-) -> list[Chunk]:
-    """Table-atomic, heading-contextualized fallback mirroring HybridChunker semantics."""
+def _chunk_table_atomic_fallback(markdown: str, max_tokens: int, doc_source: str) -> list[Chunk]:
+    """Heading-contextualized, table-atomic fallback mirroring HybridChunker semantics."""
     if not markdown.strip():
         return []
     max_chars = max(180, int(max_tokens) * 4)
     dept, year = infer_doc_metadata(doc_source)
-    headings = extract_markdown_headings(markdown)
-    bounds: list[tuple[str, int, int]] = []
-    if not headings:
-        bounds.append(("Document", 0, len(markdown)))
-    else:
-        if headings[0][0] > 0:
-            bounds.append(("Introduction", 0, headings[0][0]))
-        for i, (pos, title) in enumerate(headings):
-            end = headings[i + 1][0] if i + 1 < len(headings) else len(markdown)
-            bounds.append((title, pos, end))
-
     chunks: list[Chunk] = []
-    for title, raw_start, raw_end in bounds:
+
+    for title, raw_start, raw_end in iter_markdown_sections(markdown):
         section = markdown[raw_start:raw_end].strip()
         if len(section) < MIN_CHUNK_CHARS:
             continue
-        blocks = [b.strip() for b in re.split(r"\n{2,}", section) if b.strip()]
         buf: list[str] = []
-        buf_len = 0
 
         def _emit(parts: list[str]) -> None:
             body = "\n\n".join(parts).strip()
@@ -618,40 +568,27 @@ def _chunk_structure_preserving_fallback(
             text = body if body.startswith("#") else f"{title}\n{body}"
             s_pos, e_pos = _locate_span(markdown, body, raw_start)
             chunks.append(
-                Chunk(
-                    chunk_id=len(chunks) + 1,
-                    doc_source=doc_source,
-                    section_title=title,
-                    text=text,
-                    start_char=s_pos,
-                    end_char=e_pos,
-                    department=dept,
-                    updated_year=year,
-                )
+                Chunk(len(chunks) + 1, doc_source, title, text, s_pos, e_pos, 0, dept, year)
             )
 
-        for block in blocks:
-            is_table = bool(extract_markdown_tables(block))
-            if is_table:
+        for block in (b.strip() for b in re.split(r"\n{2,}", section) if b.strip()):
+            if extract_markdown_tables(block):
                 if buf:
                     _emit(buf)
-                    buf, buf_len = [], 0
+                    buf = []
                 _emit([block])
                 continue
-            if buf and buf_len + len(block) + 2 > max_chars:
+            if buf and sum(len(p) + 2 for p in buf) + len(block) > max_chars:
                 _emit(buf)
-                buf, buf_len = [], 0
+                buf = []
             buf.append(block)
-            buf_len += len(block) + 2
         if buf:
             _emit(buf)
     return chunks
 
 
-def chunk_with_docling_hybrid(
-    doc: IngestedDocument, max_tokens: int = 320
-) -> list[Chunk]:
-    """Chunk an ingested document using Docling `HybridChunker` (or offline fallback)."""
+def chunk_with_docling_hybrid(doc: IngestedDocument, max_tokens: int = 320) -> list[Chunk]:
+    """Chunk via Docling `HybridChunker` when live, else snapshot or table-atomic fallback."""
     max_tokens = max(48, min(1024, int(max_tokens)))
     dept, year = infer_doc_metadata(doc.doc_source)
 
@@ -660,29 +597,16 @@ def chunk_with_docling_hybrid(
             from docling.chunking import HybridChunker
 
             chunker = HybridChunker(max_tokens=max_tokens)
-            cursor = 0
-            out: list[Chunk] = []
+            cursor, out = 0, []
             for raw_ch in chunker.chunk(dl_doc=doc.docling_document):
                 text = chunker.contextualize(chunk=raw_ch).strip()
                 if len(text) < MIN_CHUNK_CHARS:
                     continue
-                meta = getattr(raw_ch, "meta", None)
-                headings = getattr(meta, "headings", None) or []
-                section_title = " > ".join(str(h) for h in headings if h) or f"Hybrid #{len(out) + 1}"
+                headings = getattr(getattr(raw_ch, "meta", None), "headings", None) or []
+                section = " > ".join(str(h) for h in headings if h) or f"Hybrid #{len(out) + 1}"
                 s_pos, e_pos = _locate_span(doc.markdown, getattr(raw_ch, "text", text), cursor)
                 cursor = max(cursor, s_pos)
-                out.append(
-                    Chunk(
-                        chunk_id=len(out) + 1,
-                        doc_source=doc.doc_source,
-                        section_title=section_title,
-                        text=text,
-                        start_char=s_pos,
-                        end_char=e_pos,
-                        department=dept,
-                        updated_year=year,
-                    )
-                )
+                out.append(Chunk(len(out) + 1, doc.doc_source, section, text, s_pos, e_pos, 0, dept, year))
             if out:
                 return out
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
@@ -691,21 +615,8 @@ def chunk_with_docling_hybrid(
                 doc.warnings.append(msg)
 
     if doc.prebuilt_hybrid_chunks and max_tokens == 320:
-        return [
-            Chunk(
-                chunk_id=i + 1,
-                doc_source=c.doc_source,
-                section_title=c.section_title,
-                text=c.text,
-                start_char=c.start_char,
-                end_char=c.end_char,
-                overlap_chars=c.overlap_chars,
-                department=c.department,
-                updated_year=c.updated_year,
-            )
-            for i, c in enumerate(doc.prebuilt_hybrid_chunks)
-        ]
-    return _chunk_structure_preserving_fallback(doc.markdown, max_tokens, doc.doc_source)
+        return [dataclasses.replace(c, chunk_id=i + 1) for i, c in enumerate(doc.prebuilt_hybrid_chunks)]
+    return _chunk_table_atomic_fallback(doc.markdown, max_tokens, doc.doc_source)
 
 
 def audit_chunking_strategies(
@@ -715,14 +626,13 @@ def audit_chunking_strategies(
     max_tokens: int = 320,
 ) -> list[ChunkingStrategyAudit]:
     """Compare Fixed, Markdown Section-Aware, and Docling HybridChunker on structure preservation."""
-    tables = extract_markdown_tables(doc.markdown)
-    table_fingerprints = [
+    table_rows = [
         [
             re.sub(r"\s+", " ", row).strip()
             for row in tbl.splitlines()
             if row.strip() and not _TABLE_SEP_RE.match(row)
         ]
-        for tbl in tables
+        for tbl in extract_markdown_tables(doc.markdown)
     ]
     strategies = (
         ("Fixed-Character Window", chunk_document(doc.markdown, "fixed", chunk_size, chunk_overlap, doc.doc_source)),
@@ -733,11 +643,10 @@ def audit_chunking_strategies(
     for name, chunks in strategies:
         norm_chunks = [re.sub(r"\s+", " ", c.text) for c in chunks]
         intact = 0
-        for rows in table_fingerprints:
+        for rows in table_rows:
             if rows and any(all(r in nc for r in rows) for nc in norm_chunks):
                 intact += 1
             elif len(rows) > 1:
-                # Match Docling HybridChunker triplet-serialized tables (row subject + data cells).
                 data_cells = [
                     cell.strip()
                     for row in rows[1:]
@@ -746,21 +655,16 @@ def audit_chunking_strategies(
                 ]
                 if data_cells and any(all(cell in nc for cell in data_cells) for nc in norm_chunks):
                     intact += 1
-        split = max(0, len(table_fingerprints) - intact)
         with_headings = sum(
-            1
-            for c in chunks
-            if c.section_title
-            and not c.section_title.startswith(("Window #", "Introduction"))
+            1 for c in chunks if c.section_title and not c.section_title.startswith(("Window #", "Introduction"))
         )
-        avg_len = round(sum(c.char_length for c in chunks) / max(1, len(chunks)), 1)
         audits.append(
             ChunkingStrategyAudit(
                 strategy_name=name,
                 chunk_count=len(chunks),
-                avg_chars=avg_len,
+                avg_chars=round(sum(c.char_length for c in chunks) / max(1, len(chunks)), 1),
                 intact_tables=intact,
-                split_tables=split,
+                split_tables=max(0, len(table_rows) - intact),
                 chunks_with_headings=with_headings,
                 chunks=tuple(chunks),
             )
@@ -802,37 +706,36 @@ def load_sample_ingestion(
     if snap_path.is_file():
         raw = json.loads(snap_path.read_text(encoding="utf-8"))
         dept, year = infer_doc_metadata(safe_name)
-        hybrid_chunks = [
+        hybrid = [
             Chunk(
-                chunk_id=i + 1,
-                doc_source=safe_name,
-                section_title=str(item.get("section_title", f"Hybrid #{i + 1}")),
-                text=str(item["text"]),
-                start_char=int(item.get("start_char", 0)),
-                end_char=int(item.get("end_char", 0)),
-                department=dept,
-                updated_year=year,
+                i + 1,
+                safe_name,
+                str(item.get("section_title", f"Hybrid #{i + 1}")),
+                str(item["text"]),
+                int(item.get("start_char", 0)),
+                int(item.get("end_char", 0)),
+                0,
+                dept,
+                year,
             )
             for i, item in enumerate(raw.get("hybrid_chunks", []))
             if item.get("text")
         ]
         md = str(raw["docling_markdown"])
-        return IngestedDocument(
+        return _build_ingested_doc(
             doc_source=safe_name,
             markdown=md,
             engine="docling-snapshot",
             source_format=ext,
             file_size_bytes=int(raw.get("file_size_bytes", file_path.stat().st_size if file_path.is_file() else len(md))),
             page_count=int(raw.get("page_count", 1)),
-            heading_count=int(raw.get("heading_count", len(extract_markdown_headings(md)))),
-            table_count=int(raw.get("table_count", len(extract_markdown_tables(md)))),
-            code_block_count=int(raw.get("code_block_count", _count_code_blocks(md))),
+            table_count=int(raw.get("table_count", 0)),
             latency_ms=float(raw.get("latency_ms", 0.0)),
             ocr_enabled=bool(raw.get("ocr_enabled", False)),
             table_structure_enabled=bool(raw.get("table_structure_enabled", True)),
             is_snapshot=True,
             naive_text=str(raw.get("naive_text", "")),
-            prebuilt_hybrid_chunks=hybrid_chunks,
+            prebuilt_hybrid_chunks=hybrid,
         )
 
     if file_path.is_file() and ext in NATIVE_EXTENSIONS:
