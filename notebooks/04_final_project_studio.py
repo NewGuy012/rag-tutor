@@ -23,8 +23,10 @@ def _():
     from rag_tutor import (
         AgenticRAGPipeline,
         CrossEncoderReranker,
+        DoclingNotInstalledError,
         DuckDBVectorStore,
         HybridSearchEngine,
+        IngestionValidationError,
         ModularRAGConfig,
         ModularRAGPipeline,
         SimpleVectorDB,
@@ -33,6 +35,7 @@ def _():
         chunk_document,
         get_default_client,
         get_default_embedder,
+        ingest_bytes,
         load_sample_markdown_corpus,
         render_ab_arena_comparison_svg,
         render_chunk_timeline_svg,
@@ -47,8 +50,10 @@ def _():
     reranker = CrossEncoderReranker()
     return (
         AgenticRAGPipeline,
+        DoclingNotInstalledError,
         DuckDBVectorStore,
         HybridSearchEngine,
+        IngestionValidationError,
         ModularRAGConfig,
         ModularRAGPipeline,
         SimpleVectorDB,
@@ -58,6 +63,7 @@ def _():
         chunk_document,
         dataclasses,
         html,
+        ingest_bytes,
         llm_client,
         local_embedder,
         mo,
@@ -102,6 +108,12 @@ def _(llm_client, mo):
 
 @app.cell
 def _(mo):
+    uploaded_doc_ctl = mo.ui.file(
+        filetypes=[".md", ".txt", ".html", ".htm", ".pdf", ".docx"],
+        multiple=False,
+        kind="area",
+        label="Optional: Upload Local Document (.md/.txt/.html natively; .pdf/.docx via `uv run --extra ingest`)",
+    )
     custom_doc_editor = mo.ui.text_area(
         value=(
             "# Project Apollo Internal Runbook\n\n"
@@ -149,8 +161,50 @@ def _(mo):
         hybrid_alpha_ctl,
         studio_query_input,
         top_k_ctl,
+        uploaded_doc_ctl,
         use_agentic_ctl,
         use_reranker_ctl,
+    )
+
+
+@app.cell
+def _(
+    DoclingNotInstalledError,
+    IngestionValidationError,
+    html,
+    ingest_bytes,
+    mo,
+    uploaded_doc_ctl,
+):
+    uploaded_markdown = None
+    uploaded_source = None
+    upload_ingest_label = None
+    upload_callout = None
+    if uploaded_doc_ctl.value:
+        _f = uploaded_doc_ctl.value[0]
+        try:
+            _ing = ingest_bytes(_f.name, _f.contents)
+            uploaded_markdown = _ing.markdown
+            uploaded_source = _ing.doc_source
+            upload_ingest_label = f"{_ing.doc_source} ({_ing.engine})"
+            upload_callout = mo.callout(
+                mo.md(
+                    f"**Ingested `{html.escape(_ing.doc_source)}`** via `{html.escape(_ing.engine)}` "
+                    f"({_ing.page_count}p · {_ing.heading_count} headings · {_ing.table_count} tables · {_ing.latency_ms:.1f} ms). "
+                    "Clear the upload box to return to the Markdown editor below."
+                ),
+                kind="success",
+            )
+        except (DoclingNotInstalledError, IngestionValidationError, RuntimeError) as _exc:
+            upload_callout = mo.callout(
+                mo.md(f"**Upload skipped:** {html.escape(str(_exc))}"),
+                kind="warn",
+            )
+    return (
+        upload_callout,
+        upload_ingest_label,
+        uploaded_markdown,
+        uploaded_source,
     )
 
 
@@ -172,6 +226,8 @@ def _(
     render_chunk_timeline_svg,
     reranker,
     resolve_embedder,
+    uploaded_markdown,
+    uploaded_source,
 ):
     active_embedder, embed_status_msg = resolve_embedder(
         embed_backend_ctl.value,
@@ -179,16 +235,20 @@ def _(
         local_embedder=local_embedder,
     )
 
+    _active_text = (
+        uploaded_markdown if uploaded_markdown is not None else custom_doc_editor.value
+    )
+    _active_source = uploaded_source or "custom_runbook.md"
     _target_size = 450 if chunk_strategy_ctl.value == "fixed" else 480
     custom_chunks = chunk_document(
-        custom_doc_editor.value,
+        _active_text,
         strategy=chunk_strategy_ctl.value,
         chunk_size=_target_size,
         chunk_overlap=60,
-        doc_source="custom_runbook.md",
+        doc_source=_active_source,
     )
     custom_timeline_svg = render_chunk_timeline_svg(
-        raw_text=custom_doc_editor.value,
+        raw_text=_active_text,
         chunks=custom_chunks,
         strategy_name=chunk_strategy_ctl.value,
         target_chunk_size=_target_size,
@@ -260,6 +320,9 @@ def _(
     studio_query_input,
     thinking_toggle,
     top_k_ctl,
+    upload_callout,
+    upload_ingest_label,
+    uploaded_doc_ctl,
     use_agentic_ctl,
     use_reranker_ctl,
 ):
@@ -345,6 +408,7 @@ def _(
             abstention_threshold=_cutoff,
             abstained=_prod_abstained,
             embedding_dim=active_embedder.dim,
+            ingest_label=upload_ingest_label,
         )
     )
 
@@ -459,6 +523,8 @@ def _(
             mo.md(
                 f"---\n## 1. Knowledge Base Editor (`{len(combined_chunks)}` Total Chunks Indexed in DuckDB)"
             ),
+            uploaded_doc_ctl,
+            *([upload_callout] if upload_callout is not None else []),
             custom_doc_editor,
             mo.md("## 2. Production Pipeline Controls"),
             mo.hstack(
