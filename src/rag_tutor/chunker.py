@@ -16,6 +16,8 @@ _DOC_METADATA_DEFAULTS: dict[str, tuple[str, int]] = {
     "03_production_rag_patterns.md": ("ml-production", 2025),
     "04_advanced_graph_modular_rag.md": ("advanced-architecture", 2026),
     "custom_runbook.md": ("operations", 2026),
+    "apollo_architecture_report.pdf": ("ingestion-lab", 2026),
+    "rag_ops_brief.html": ("ingestion-lab", 2026),
 }
 
 

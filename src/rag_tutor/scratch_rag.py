@@ -99,6 +99,21 @@ def resolve_batch_embedder(
     return batch_attr if callable(batch_attr) else None
 
 
+def embed_texts_batch(
+    texts: Sequence[str],
+    embed_fn: Callable[[str], list[float]],
+    embed_batch_fn: Callable[[Sequence[str]], list[list[float]]] | None = None,
+) -> list[list[float]]:
+    """Embed `texts` via batch embedder if available and verify output length."""
+    batch_fn = embed_batch_fn if embed_batch_fn is not None else resolve_batch_embedder(embed_fn)
+    vectors = batch_fn(texts) if batch_fn is not None else [embed_fn(t) for t in texts]
+    if len(vectors) != len(texts):
+        raise ValueError(
+            f"Batch embedder returned {len(vectors)} vectors for {len(texts)} chunks."
+        )
+    return vectors
+
+
 @dataclass
 class SimpleVectorDB:
     """Minimal in-memory vector database backed by a plain Python list."""
@@ -113,12 +128,7 @@ class SimpleVectorDB:
         cleaned = [stripped for chunk in chunks if (stripped := chunk.strip())]
         if not cleaned:
             return len(self.entries)
-        batch_fn = resolve_batch_embedder(embed_fn)
-        vectors = batch_fn(cleaned) if batch_fn is not None else [embed_fn(c) for c in cleaned]
-        if len(vectors) != len(cleaned):
-            raise ValueError(
-                f"Batch embedder returned {len(vectors)} vectors for {len(cleaned)} chunks."
-            )
+        vectors = embed_texts_batch(cleaned, embed_fn)
         self.entries.extend(zip(cleaned, vectors))
         return len(self.entries)
 

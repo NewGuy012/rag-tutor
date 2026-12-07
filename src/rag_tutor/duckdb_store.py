@@ -13,7 +13,7 @@ import duckdb
 
 from .chunker import MIN_CHUNK_CHARS, Chunk
 from .llm_backend import get_default_embedder
-from .scratch_rag import clamp, resolve_batch_embedder, tokenize
+from .scratch_rag import clamp, embed_texts_batch, resolve_batch_embedder, tokenize
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b(?:read_\w+|glob|st_read|\w+_scan|duckdb_\w+|pragma_\w+|"
@@ -133,16 +133,9 @@ class DuckDBVectorStore:
 
         rows: list[tuple[int, str, str, str, int, str, int, list[float]]] = []
         if valid:
-            texts = [cleaned for _, cleaned in valid]
-            vectors = (
-                self.embed_batch_fn(texts)
-                if self.embed_batch_fn is not None
-                else [self.embed_fn(t) for t in texts]
+            vectors = embed_texts_batch(
+                [cleaned for _, cleaned in valid], self.embed_fn, self.embed_batch_fn
             )
-            if len(vectors) != len(valid):
-                raise ValueError(
-                    f"Batch embedder returned {len(vectors)} vectors for {len(valid)} chunks."
-                )
             for (ch, cleaned), raw_vec in zip(valid, vectors):
                 rows.append(
                     (

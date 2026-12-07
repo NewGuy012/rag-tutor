@@ -186,6 +186,15 @@ class LLMGenerationResult:
     latency_ms: float
 
 
+def _has_unsafe_path(raw: str, path_part: str) -> bool:
+    unquoted = urllib.parse.unquote(path_part)
+    return (
+        any(c.isspace() or ord(c) < 32 or c == "\\" for c in raw)
+        or ".." in unquoted.split("/")
+        or "\\" in unquoted
+    )
+
+
 class LlamaMacOSClient:
     """Client for the local ggml-org/Llama-macOS server."""
 
@@ -194,19 +203,15 @@ class LlamaMacOSClient:
         base_url: str = DEFAULT_LLAMA_MACOS_URL,
         timeout_seconds: float = 45.0,
     ) -> None:
-        if any(c.isspace() or ord(c) < 32 or c == "\\" for c in base_url):
-            raise ValueError(f"Invalid loopback HTTP(S) base_url: {base_url!r}")
         cleaned_url = base_url.rstrip("/")
         parsed = urllib.parse.urlparse(cleaned_url)
         port = parsed.port
-        unquoted_path = urllib.parse.unquote(parsed.path)
         if (
-            parsed.scheme not in ("http", "https")
+            _has_unsafe_path(base_url, parsed.path)
+            or parsed.scheme not in ("http", "https")
             or not parsed.netloc
             or parsed.hostname not in _LOOPBACK_HOSTS
             or (port is not None and not (1 <= port <= 65535))
-            or ".." in unquoted_path.split("/")
-            or "\\" in unquoted_path
             or any(
                 (
                     parsed.username,
@@ -227,13 +232,7 @@ class LlamaMacOSClient:
         timeout: float,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        unquoted_path = urllib.parse.unquote(path)
-        if (
-            not path.startswith("/")
-            or any(c.isspace() or ord(c) < 32 or c == "\\" for c in path)
-            or ".." in unquoted_path.split("/")
-            or "\\" in unquoted_path
-        ):
+        if not path.startswith("/") or _has_unsafe_path(path, path):
             raise ValueError(f"Invalid API path: {path!r}")
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"} if payload is not None else {}
