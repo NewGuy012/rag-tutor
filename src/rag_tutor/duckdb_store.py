@@ -16,11 +16,33 @@ from .llm_backend import get_default_embedder
 from .scratch_rag import clamp, embed_texts_batch, resolve_batch_embedder, tokenize
 
 _FORBIDDEN_SQL_RE = re.compile(
-    r"\b(?:read_\w+|glob|st_read|\w+_scan|duckdb_\w+|pragma_\w+|"
-    r"current_setting|getenv|getvariable|which_secret|query|query_table|"
-    r"sniff_\w+|from_substrait)\b",
+    r"^(?:read_\w+|glob|st_read|\w+_scan|duckdb_\w+|pragma_\w+|"
+    r"current_setting|getenv|getvariable|which_secret|query_table|"
+    r"sniff_\w+|from_substrait)$",
     re.IGNORECASE,
 )
+
+
+def _has_forbidden_sql(sql: str) -> bool:
+    """Check non-string, non-comment SQL tokens via DuckDB's own lexer."""
+    tokens = duckdb.tokenize(sql)
+    cleaned: list[tuple[duckdb.token_type, str]] = []
+    for idx, (pos, kind) in enumerate(tokens):
+        if kind in (duckdb.token_type.comment, duckdb.token_type.string_const):
+            continue
+        end = tokens[idx + 1][0] if idx + 1 < len(tokens) else len(sql)
+        text = sql[pos:end].strip()
+        if kind == duckdb.token_type.identifier and len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            text = text[1:-1].replace('""', '"')
+        cleaned.append((kind, text))
+    for idx, (kind, text) in enumerate(cleaned):
+        if kind not in (duckdb.token_type.identifier, duckdb.token_type.keyword):
+            continue
+        if _FORBIDDEN_SQL_RE.match(text):
+            return True
+        if text.lower() == "query" and idx + 1 < len(cleaned) and cleaned[idx + 1] == (duckdb.token_type.operator, "("):
+            return True
+    return False
 
 
 @dataclass
@@ -332,9 +354,7 @@ class DuckDBVectorStore:
         if len(stmts) != 1:
             raise ValueError("Provide exactly one read-only SQL statement.")
         stmt = stmts[0]
-        if stmt.type != duckdb.StatementType.SELECT or _FORBIDDEN_SQL_RE.search(
-            stmt.query
-        ):
+        if stmt.type != duckdb.StatementType.SELECT or _has_forbidden_sql(stmt.query):
             raise ValueError(
                 "Only read-only SELECT queries on rag_chunks are permitted."
             )

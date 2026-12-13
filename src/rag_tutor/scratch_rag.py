@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 import re
 from collections.abc import Callable, Sequence
@@ -9,14 +10,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _PROMPT_TAG_RE = re.compile(r"</?(?:context|answer)\b[^>]*>", re.IGNORECASE)
+_MD_LINK_SCHEME_RE = re.compile(r"(\]\(\s*|\]\s*:\s*)([a-zA-Z0-9+\s\x00-\x1f.-]+):")
+_BLOCKED_MD_SCHEMES = frozenset({"javascript", "vbscript", "data"})
 _TOKEN_STEM_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*%?")
 _TOKEN_PLAIN_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 STOPWORDS: frozenset[str] = frozenset(
-    "the a an is are was were in on at to for of and or by with from that this "
-    "it as be can how what why which who when where do does did many much should "
-    "i my our use used".split()
+    {
+        "the", "a", "an", "is", "are", "was", "were", "in", "on", "at", "to",
+        "for", "of", "and", "or", "by", "with", "from", "that", "this", "it",
+        "as", "be", "can", "how", "what", "why", "which", "who", "when", "where",
+        "do", "does", "did", "many", "much", "should", "i", "my", "our", "use",
+        "used",
+    }
 )
 
 
@@ -169,6 +176,17 @@ def sanitize_prompt_tags(text: str) -> str:
         lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
         text,
     )
+
+
+def sanitize_markdown_preview(text: str) -> str:
+    """Escape raw HTML and neutralize unsafe link schemes for safe Markdown display."""
+    escaped = html.escape(text, quote=False)
+
+    def _replace_scheme(m: re.Match[str]) -> str:
+        compact = re.sub(r"[\x00-\x1f\s]+", "", m.group(2)).lower()
+        return f"{m.group(1)}blocked:" if compact in _BLOCKED_MD_SCHEMES else m.group(0)
+
+    return _MD_LINK_SCHEME_RE.sub(_replace_scheme, escaped)
 
 
 def build_rag_prompt(

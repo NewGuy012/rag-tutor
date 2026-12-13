@@ -215,7 +215,19 @@ class _HTMLToMarkdownParser(HTMLParser):
         if cleaned := _WS_RE.sub(" ", raw).strip():
             self._out.append(f"{self._prefix}{cleaned}")
 
+    def _close_cell(self) -> None:
+        if self._cell is not None and self._row is not None:
+            self._row.append(_WS_RE.sub(" ", "".join(self._cell)).strip().replace("|", r"\|"))
+        self._cell = None
+
+    def _close_row(self) -> None:
+        self._close_cell()
+        if self._row is not None and self._rows is not None:
+            self._rows.append(self._row)
+        self._row = None
+
     def _flush_table(self) -> None:
+        self._close_row()
         rows = [r for r in (self._rows or ()) if any(c.strip() for c in r)]
         self._rows = None
         if not rows:
@@ -252,8 +264,10 @@ class _HTMLToMarkdownParser(HTMLParser):
             self._flush()
             self._rows = []
         elif t == "tr" and self._rows is not None:
+            self._close_row()
             self._row = []
         elif t in ("th", "td") and self._row is not None:
+            self._close_cell()
             self._cell = []
         elif t in self._BLOCKS:
             self._flush()
@@ -272,11 +286,9 @@ class _HTMLToMarkdownParser(HTMLParser):
             self._flush()
             self._in_pre = False
         elif t in ("th", "td") and self._cell is not None and self._row is not None:
-            self._row.append(_WS_RE.sub(" ", "".join(self._cell)).strip().replace("|", r"\|"))
-            self._cell = None
+            self._close_cell()
         elif t == "tr" and self._row is not None and self._rows is not None:
-            self._rows.append(self._row)
-            self._row = None
+            self._close_row()
         elif t == "table" and self._rows is not None:
             self._flush_table()
         elif t in self._BLOCKS:
@@ -328,7 +340,9 @@ def extract_markdown_tables(text: str) -> list[str]:
     return tables
 
 
-def extract_naive_text_from_bytes(filename: str, data: bytes) -> str:
+def extract_naive_text_from_bytes(
+    filename: str, data: bytes, max_pages: int = DEFAULT_MAX_PAGES
+) -> str:
     """Extract unformatted baseline text for Naive vs. Docling comparison."""
     _, ext = _validate_filename(filename)
     if ext in (".html", ".htm"):
@@ -344,7 +358,7 @@ def extract_naive_text_from_bytes(filename: str, data: bytes) -> str:
             return ""
         try:
             pages: list[str] = []
-            for p_idx in range(min(len(pdf), DEFAULT_MAX_PAGES)):
+            for p_idx in range(min(len(pdf), max(1, int(max_pages)))):
                 page = pdf[p_idx]
                 tp = page.get_textpage()
                 try:
@@ -475,7 +489,9 @@ def _run_docling(
         latency_ms=(time.perf_counter() - t0) * 1000.0,
         ocr_enabled=opts.do_ocr,
         table_structure_enabled=opts.do_table_structure,
-        naive_text=extract_naive_text_from_bytes(safe_name, data),
+        naive_text=extract_naive_text_from_bytes(
+            safe_name, data, max_pages=max(1, int(opts.max_pages))
+        ),
         docling_document=dl_doc,
     )
 
@@ -537,6 +553,7 @@ def ingest_file(
     if not raw or _URL_SCHEME_RE.match(raw) or any(ord(c) < 32 for c in raw):
         raise IngestionValidationError(f"Only local file paths are permitted: {raw!r}")
     file_path = Path(raw).expanduser()
+    safe_name, _ = _validate_filename(file_path.name)
     try:
         st = file_path.stat()
     except OSError as exc:
@@ -549,7 +566,9 @@ def ingest_file(
         raise IngestionValidationError(
             f"File size ({st.st_size:,} bytes) exceeds limit ({max_bytes:,} bytes)."
         )
-    return ingest_bytes(file_path.name, file_path.read_bytes(), options=opts)
+    with file_path.open("rb") as fh:
+        payload = fh.read(max_bytes + 1)
+    return ingest_bytes(safe_name, payload, options=opts)
 
 
 def _locate_span(full_text: str, snippet: str, search_from: int = 0) -> tuple[int, int]:

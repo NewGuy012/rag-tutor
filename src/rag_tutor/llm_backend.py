@@ -366,7 +366,10 @@ class LlamaMacOSClient:
         if expected_dim is None:
             raise ValueError("No embedding vectors returned by /v1/embeddings.")
         zero_vec = [0.0] * expected_dim
-        return [vectors_by_idx.get(i, zero_vec) for i in range(len(cleaned))]
+        return [
+            vectors_by_idx[i] if i in vectors_by_idx else list(zero_vec)
+            for i in range(len(cleaned))
+        ]
 
     def embed_texts(
         self,
@@ -571,6 +574,10 @@ class LlamaEmbeddingEngine:
             if self.is_neural:
                 try:
                     vecs = self.client.embed_texts(missing, model=self.model)
+                    if any(len(vec) != self.dim for vec in vecs):
+                        raise ValueError(
+                            f"Neural embedding dimension mismatch: expected {self.dim}-D."
+                        )
                     for txt, vec in zip(missing, vecs):
                         self._cache_put(txt, vec)
                 except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
