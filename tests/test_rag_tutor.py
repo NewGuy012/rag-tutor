@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import itertools
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
@@ -65,6 +67,14 @@ class TestRAGTutor(unittest.TestCase):
         self.assertEqual(inj_sys.count("</context>"), 1)
         self.assertIn("&lt;/context&gt;", inj_sys)
 
+        md_safe = rt.sanitize_markdown_preview(
+            "| L | < 1 ms |\n\n<img src=x onerror=1> [a](java\nscript:alert(1)) [b][r]\n\n[r]: data:text/html,hi"
+        )
+        self.assertIn("&lt; 1 ms", md_safe)
+        self.assertIn("&lt;img", md_safe)
+        self.assertNotIn("javascript:", md_safe.lower())
+        self.assertIn("blocked:", md_safe)
+
         emb32 = rt.LocalEmbeddingEngine(dim=32).embed("DuckDB vector embeddings")
         self.assertEqual(len(emb32), 32)
         self.assertAlmostEqual(rt.vector_norm(emb32), 1.0, places=5)
@@ -103,6 +113,10 @@ class TestRAGTutor(unittest.TestCase):
             self.store.run_custom_sql("SELECT '--safe;ok' AS s FROM rag_chunks LIMIT 1;")[0]["s"],
             "--safe;ok",
         )
+        self.assertGreaterEqual(
+            len(self.store.run_custom_sql("SELECT chunk_id AS query FROM rag_chunks WHERE chunk_text LIKE '%query%' LIMIT 2")),
+            1,
+        )
 
         with self.assertRaises(ValueError):
             self.store.search_vector("dim check", query_vec=[0.0, 1.0])
@@ -132,6 +146,8 @@ class TestRAGTutor(unittest.TestCase):
             "SELECT * FROM sniff_csv('pyproject.toml')",
             "SELECT * FROM which_secret('x', 's3')",
             "SELECT getvariable('x')",
+            'SELECT * FROM "query"(\'SELECT 1\')',
+            "SELECT * FROM query /*x*/ ('SELECT 1')",
             "SET enable_external_access = true",
             "COPY rag_chunks TO '/tmp/out.csv'",
         ):
@@ -144,9 +160,16 @@ class TestRAGTutor(unittest.TestCase):
         reranked = self.reranker.rerank("What is ERR-VEC-768?", h_res, top_k=3)
         self.assertEqual(len(reranked), 3)
         self.assertIn("<svg", rt.render_hybrid_rrf_svg(h_res, 0.5, 60))
+        rrf_k1_svg = rt.render_hybrid_rrf_svg(h_res, 0.5, 1)
+        rrf_root = ET.fromstring(rrf_k1_svg[rrf_k1_svg.index("<svg") : rrf_k1_svg.rindex("</svg>") + 6])
+        for poly in rrf_root.findall(".//polyline"):
+            for pair in poly.attrib["points"].split():
+                self.assertGreaterEqual(float(pair.split(",")[1]), 0.0)
         self.assertIn("<svg", rt.render_rerank_slopegraph_svg(reranked, 2))
         v = self.embedder.embed("ERR-VEC-768")
         self.assertIn("<svg", rt.render_embedding_barcode_svg(v, v, 1.0))
+        self.assertNotIn("0..-1 Semantic", rt.render_embedding_barcode_svg([1.0, 0.0], [1.0, 0.0], 1.0))
+        self.assertEqual(self.agent.verify_response("", []), ([], 0.0))
 
         for bad_url in (
             "file:///etc/passwd",
@@ -270,6 +293,7 @@ class TestRAGTutor(unittest.TestCase):
         online_client = rt.LlamaMacOSClient(base_url="http://localhost:9931")
         calls: list[list[str]] = []
         fail_next_embed = False
+        wrong_dim_next = False
 
         def fake_request(path: str, timeout: float, payload=None):
             if path == "/v1/models":
@@ -280,11 +304,12 @@ class TestRAGTutor(unittest.TestCase):
                 assert payload is not None
                 inputs = list(payload["input"])
                 calls.append(inputs)
+                dim = 32 if wrong_dim_next else 64
                 # Return reversed indices to verify reordering + L2 normalization.
                 data = [
                     {
                         "index": idx,
-                        "embedding": [float((sum(ord(c) for c in txt) + d) % 7 + 1) for d in range(64)],
+                        "embedding": [float((sum(ord(c) for c in txt) + d) % 7 + 1) for d in range(dim)],
                     }
                     for idx, txt in reversed(list(enumerate(inputs)))
                 ]
@@ -315,6 +340,14 @@ class TestRAGTutor(unittest.TestCase):
                 self.assertEqual(v1, neural.embed("DuckDB vectors"))
                 self.assertAlmostEqual(rt.vector_norm(v1), 1.0, places=5)
                 self.assertEqual(len(calls), calls_before)
+
+            wrong_dim_next = True
+            drift_vec = neural.embed("drift query")
+            self.assertEqual(len(drift_vec), 64)
+            wrong_dim_next = False
+            self.assertNotEqual(drift_vec, neural.embed("drift query"))
+            blanks = online_client.embed_texts(["  ", " ", "ok"])
+            self.assertIsNot(blanks[0], blanks[1])
 
         with mock.patch.object(
             online_client,
@@ -408,7 +441,7 @@ class TestRAGTutor(unittest.TestCase):
         self.assertGreaterEqual(len(sweep), 6)
         self.assertEqual(sweep[0]["true_refusal_rate"], 0.0)
         self.assertEqual(sweep[-1]["true_refusal_rate"], 1.0)
-        for prev, nxt in zip(sweep, sweep[1:]):
+        for prev, nxt in itertools.pairwise(sweep):
             self.assertLessEqual(prev["true_refusal_rate"], nxt["true_refusal_rate"])
             self.assertGreaterEqual(prev["answerable_retained"], nxt["answerable_retained"])
 
@@ -497,6 +530,14 @@ class TestDocumentIngestion(unittest.TestCase):
             rt.ingest_file("https://example.com/doc.pdf")
         with self.assertRaises(rt.IngestionValidationError):
             rt.ingest_file(Path(__file__).resolve().parent)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_ext = Path(tmpdir) / "payload.exe"
+            bad_ext.write_bytes(b"MZ")
+            with (
+                mock.patch.object(Path, "open", side_effect=AssertionError("must not read")),
+                self.assertRaises(rt.IngestionValidationError),
+            ):
+                rt.ingest_file(bad_ext)
         with self.assertRaises(rt.IngestionValidationError):
             rt.ingest_bytes("ok.md", b"# Hi", rt.IngestionOptions(artifacts_path="/nonexistent/docling/models"))
 
@@ -525,6 +566,14 @@ class TestDocumentIngestion(unittest.TestCase):
         self.assertNotIn("alert(1)", html_doc.markdown)
         self.assertIn("| SLO-1 | 12ms |", html_doc.markdown)
         self.assertEqual(html_doc.table_count, 1)
+
+        html5_doc = rt.ingest_bytes(
+            "html5.html",
+            b"<table><tr><th>Metric<th>Value<tr><td>Latency<td>12ms</table>",
+            rt.IngestionOptions(prefer_docling_for_html=False),
+        )
+        self.assertIn("| Metric | Value |", html5_doc.markdown)
+        self.assertIn("| Latency | 12ms |", html5_doc.markdown)
 
         samples = rt.list_sample_ingest_files()
         self.assertIn("apollo_architecture_report.pdf", samples)
@@ -577,6 +626,17 @@ class TestDocumentIngestion(unittest.TestCase):
             self.assertEqual(fake_conv.convert.call_args.kwargs["max_num_pages"], 12)
             self.assertEqual(first.page_count, 2)
             self.assertEqual(first.table_count, 1)
+
+        fake_pages = [mock.MagicMock() for _ in range(3)]
+        for idx, p in enumerate(fake_pages):
+            p.get_textpage.return_value = mock.MagicMock(get_text_bounded=mock.MagicMock(return_value=f"Page {idx + 1}"))
+        fake_pdf = mock.MagicMock(__len__=lambda _: 3, __getitem__=lambda _, i: fake_pages[i])
+        fake_pdfium = mock.MagicMock(PdfDocument=mock.MagicMock(return_value=fake_pdf))
+        with (
+            mock.patch.object(ingestor.importlib.util, "find_spec", return_value=object()),
+            mock.patch.dict(sys.modules, {"pypdfium2": fake_pdfium}),
+        ):
+            self.assertEqual(ingestor.extract_naive_text_from_bytes("a.pdf", b"%PDF-1.4", max_pages=1), "Page 1")
 
     @unittest.skipUnless(rt.is_docling_available(), "requires optional `--extra ingest`")
     def test_live_docling_integration(self) -> None:
