@@ -191,6 +191,8 @@ CREATE TABLE rag_chunks (
     section_title VARCHAR,
     chunk_text VARCHAR,
     char_length INTEGER,
+    department VARCHAR,
+    updated_year INTEGER,
     embedding FLOAT[128]
 );
 
@@ -206,7 +208,7 @@ ORDER BY vector_score DESC
 LIMIT 5;
 ```
 
-*(Explore this interactively in [`notebooks/02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py). [`DuckDBVectorStore`](../src/rag_tutor/duckdb_store.py) locks DuckDB security flags at `connect()` time—disabling extension auto-install/autoload, community extensions, persistent secrets, and external access—runs `index_chunks` atomically in a transaction, and uses DuckDB's `extract_statements` parser plus function checks to enforce single read-only `SELECT` queries.)*
+*(Explore this interactively in [`notebooks/02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py). [`DuckDBVectorStore`](../src/rag_tutor/duckdb_store.py) locks DuckDB security flags at `connect()` time—disabling extension auto-install/autoload, community extensions, persistent secrets, and external access—runs `index_chunks` atomically in a transaction, and uses DuckDB's `extract_statements` and `tokenize` parser to enforce single read-only `SELECT` queries.)*
 
 ---
 
