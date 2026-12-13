@@ -17,9 +17,10 @@ import zipfile
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from .chunker import (
+    _FENCE_RE,
     MIN_CHUNK_CHARS,
     Chunk,
     chunk_document,
@@ -41,7 +42,6 @@ DOCLING_EXTENSIONS = frozenset({".pdf", ".docx", ".html", ".htm", ".md", ".markd
 
 _URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://|^data:", re.IGNORECASE)
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
-_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 _WS_RE = re.compile(r"[ \t]+")
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -191,7 +191,7 @@ class _HTMLToMarkdownParser(HTMLParser):
     """Stdlib HTML-to-Markdown converter stripping nav/script/footer boilerplate."""
 
     _SKIP = frozenset({"script", "style", "nav", "header", "footer", "noscript", "svg"})
-    _HEADINGS = {"h1": "#", "h2": "##", "h3": "###", "h4": "###"}
+    _HEADINGS: ClassVar[dict[str, str]] = {"h1": "#", "h2": "##", "h3": "###", "h4": "###"}
     _BLOCKS = frozenset({"p", "div", "section", "article", "br"})
 
     def __init__(self) -> None:
@@ -313,7 +313,9 @@ def _html_to_markdown(raw_html: str) -> str:
 
 
 def _strip_html_naive(raw_html: str) -> str:
-    no_scripts = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.I | re.S)
+    no_scripts = re.sub(
+        r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL
+    )
     return _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", no_scripts)).strip()
 
 
@@ -592,35 +594,35 @@ def _chunk_table_atomic_fallback(markdown: str, max_tokens: int, doc_source: str
     dept, year = infer_doc_metadata(doc_source)
     chunks: list[Chunk] = []
 
+    def _emit(parts: list[str], title: str, raw_start: int) -> None:
+        body = "\n\n".join(parts).strip()
+        if len(body) < MIN_CHUNK_CHARS:
+            return
+        text = body if body.startswith("#") else f"{title}\n{body}"
+        s_pos, e_pos = _locate_span(markdown, body, raw_start)
+        chunks.append(
+            Chunk(len(chunks) + 1, doc_source, title, text, s_pos, e_pos, 0, dept, year)
+        )
+
     for title, raw_start, raw_end in iter_markdown_sections(markdown):
         section = markdown[raw_start:raw_end].strip()
         if len(section) < MIN_CHUNK_CHARS:
             continue
         buf: list[str] = []
 
-        def _emit(parts: list[str]) -> None:
-            body = "\n\n".join(parts).strip()
-            if len(body) < MIN_CHUNK_CHARS:
-                return
-            text = body if body.startswith("#") else f"{title}\n{body}"
-            s_pos, e_pos = _locate_span(markdown, body, raw_start)
-            chunks.append(
-                Chunk(len(chunks) + 1, doc_source, title, text, s_pos, e_pos, 0, dept, year)
-            )
-
         for block in (b.strip() for b in re.split(r"\n{2,}", section) if b.strip()):
             if extract_markdown_tables(block):
                 if buf:
-                    _emit(buf)
+                    _emit(buf, title, raw_start)
                     buf = []
-                _emit([block])
+                _emit([block], title, raw_start)
                 continue
             if buf and sum(len(p) + 2 for p in buf) + len(block) > max_chars:
-                _emit(buf)
+                _emit(buf, title, raw_start)
                 buf = []
             buf.append(block)
         if buf:
-            _emit(buf)
+            _emit(buf, title, raw_start)
     return chunks
 
 

@@ -80,7 +80,6 @@ class CaseEvalResult:
     groundedness: float
     answer_relevance: float
     latency_ms: float
-    top_doc_source: str = ""
 
 
 @dataclass
@@ -584,7 +583,6 @@ def evaluate_pipeline(
                     groundedness=groundedness,
                     answer_relevance=answer_rel,
                     latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                    top_doc_source=candidates[0][0] if candidates else "",
                 )
             )
     finally:

@@ -348,12 +348,17 @@ def render_embedding_barcode_svg(
     sem_end_x = x_offset + num_clusters * cell_w
     lex_end_x = x_offset + lex_end * cell_w
     total_end_x = x_offset + dim * cell_w
+    sem_band_svg = (
+        f'<text x="{(x_offset + sem_end_x) / 2:.1f}" y="16" fill="#38bdf8" font-size="10" text-anchor="middle">0..{num_clusters - 1} Semantic</text>'
+        f'<line x1="{sem_end_x:.1f}" y1="6" x2="{sem_end_x:.1f}" y2="112" stroke="#334155" stroke-dasharray="2 2"/>'
+        if num_clusters > 0
+        else ""
+    )
     svg = _svg_frame(
         width,
         122,
         f"""
-        <text x="{(x_offset + sem_end_x) / 2:.1f}" y="16" fill="#38bdf8" font-size="10" text-anchor="middle">0..{num_clusters - 1} Semantic</text>
-        <line x1="{sem_end_x:.1f}" y1="6" x2="{sem_end_x:.1f}" y2="112" stroke="#334155" stroke-dasharray="2 2"/>
+        {sem_band_svg}
         <text x="{(sem_end_x + lex_end_x) / 2:.1f}" y="16" fill="#a78bfa" font-size="10" text-anchor="middle">{num_clusters}..{lex_end - 1} Lexical Hash Projections</text>
         <line x1="{lex_end_x:.1f}" y1="6" x2="{lex_end_x:.1f}" y2="112" stroke="#334155" stroke-dasharray="2 2"/>
         <text x="{(lex_end_x + total_end_x) / 2:.1f}" y="16" fill="#f59e0b" font-size="10" text-anchor="middle">{lex_end}..{dim - 1} Char 3-Grams</text>
@@ -714,7 +719,7 @@ def render_hybrid_rrf_svg(
         )
 
     curve_x0, curve_y0, curve_w, curve_h = 430, 42, 205, 175
-    max_curve_y = 1.0 / 11.0
+    max_curve_y = max(1.0 / 11.0, 1.0 / (max(1, rrf_k) + 1))
     height = max(248, 52 + len(hybrid_results) * 34)
 
     def curve_points(k_val: int) -> str:

@@ -272,4 +272,4 @@ class AgenticRAGPipeline:
             [(c.chunk_id, c.text) for c in context_chunks],
             min_claim_len=20,
         )
-        return [ClaimVerification(*row) for row in audits], (score if audits else 1.0)
+        return [ClaimVerification(*row) for row in audits], score
