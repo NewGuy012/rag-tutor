@@ -355,7 +355,7 @@ def _(mo):
         label="Chunk Strategy:",
     )
     eval_chunk_size_ctl = mo.ui.slider(
-        300, 700, step=50, value=480, label="Chunk Size (chars):"
+        300, 700, step=20, value=480, label="Chunk Size (chars):"
     )
     eval_alpha_ctl = mo.ui.slider(
         0.0, 1.0, step=0.1, value=0.5, label="Hybrid α (0=BM25 ↔ 1=Vector):"
@@ -368,7 +368,7 @@ def _(mo):
     eval_rerank_ctl = mo.ui.switch(value=True, label="Cross-Encoder Reranker")
     eval_top_k_ctl = mo.ui.slider(1, 5, step=1, value=3, label="Top K:")
     eval_abstention_ctl = mo.ui.slider(
-        0.0, 0.80, step=0.05, value=0.38, label="Abstention Cutoff:"
+        0.0, 0.80, step=0.02, value=0.38, label="Abstention Cutoff:"
     )
     live_triad_btn = mo.ui.run_button(
         label="🚀 Run Live-LLM RAG Triad Eval (15 Cases)"
@@ -550,6 +550,13 @@ def _(
     custom_eval_cfg,
     custom_eval_report,
     default_client,
+    eval_abstention_ctl,
+    eval_alpha_ctl,
+    eval_chunk_size_ctl,
+    eval_chunk_strategy_ctl,
+    eval_fusion_ctl,
+    eval_rerank_ctl,
+    eval_top_k_ctl,
     evaluate_pipeline,
     html,
     live_triad_btn,

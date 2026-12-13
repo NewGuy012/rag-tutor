@@ -43,6 +43,9 @@ def _():
     )
 
     local_embedder = get_default_embedder()
+    local_store = DuckDBVectorStore(
+        embedding_dim=local_embedder.dim, embed_fn=local_embedder.embed
+    )
     llm_client = get_default_client()
     base_corpus = load_sample_markdown_corpus(
         strategy="markdown", chunk_size=480, chunk_overlap=70
@@ -66,6 +69,7 @@ def _():
         ingest_bytes,
         llm_client,
         local_embedder,
+        local_store,
         mo,
         render_ab_arena_comparison_svg,
         render_chunk_timeline_svg,
@@ -223,6 +227,7 @@ def _(
     embed_url_ctl,
     llm_client,
     local_embedder,
+    local_store,
     render_chunk_timeline_svg,
     reranker,
     resolve_embedder,
@@ -263,8 +268,12 @@ def _(
 
     scratch_db = SimpleVectorDB()
     scratch_db.index_chunks([_c.text for _c in combined_chunks], active_embedder.embed)
-    _store = DuckDBVectorStore(
-        embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
+    _store = (
+        DuckDBVectorStore(
+            embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
+        )
+        if getattr(active_embedder, "is_neural", False)
+        else local_store
     )
     _store.index_chunks(combined_chunks, replace=True)
     active_hybrid = HybridSearchEngine(_store)

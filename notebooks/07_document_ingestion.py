@@ -41,6 +41,7 @@ def _():
         render_ab_arena_comparison_svg,
         render_chunk_timeline_svg,
         render_ingestion_audit_svg,
+        sanitize_markdown_preview,
     )
 
     docling_ok = is_docling_available()
@@ -77,6 +78,7 @@ def _():
         render_ingestion_audit_svg,
         reranker,
         sample_files,
+        sanitize_markdown_preview,
     )
 
 
@@ -162,7 +164,7 @@ def _(
 
 @app.cell
 def _(ingested_doc, mo):
-    chunk_size_ctl = mo.ui.slider(200, 700, step=40, value=380, label="Max Chunk Size (chars):")
+    chunk_size_ctl = mo.ui.slider(200, 700, step=20, value=380, label="Max Chunk Size (chars):")
     chunk_overlap_ctl = mo.ui.slider(0, 120, step=10, value=50, label="Overlap (chars):")
     hybrid_tokens_ctl = mo.ui.slider(96, 512, step=32, value=320, label="HybridChunker Max Tokens:")
     rag_strategy_ctl = mo.ui.dropdown(
@@ -224,6 +226,7 @@ def _(
     render_ingestion_audit_svg,
     reranker,
     sample_picker,
+    sanitize_markdown_preview,
     table_structure_ctl,
     thinking_toggle,
     upload_ctl,
@@ -297,7 +300,10 @@ def _(
 
     _tables = extract_markdown_tables(ingested_doc.markdown)
     _tables_md = (
-        "\n\n---\n\n".join(f"### Extracted Table #{i + 1}\n\n{t}" for i, t in enumerate(_tables))
+        "\n\n---\n\n".join(
+            f"### Extracted Table #{i + 1}\n\n{sanitize_markdown_preview(t)}"
+            for i, t in enumerate(_tables)
+        )
         if _tables
         else "*No Markdown tables detected in this document.*"
     )
@@ -339,7 +345,9 @@ def _(
                 widths="equal",
                 gap=2,
             ),
-            "📖 Rendered Markdown Preview": mo.md(ingested_doc.markdown),
+            "📖 Rendered Markdown Preview": mo.md(
+                sanitize_markdown_preview(ingested_doc.markdown)
+            ),
             f"📊 Extracted Tables ({len(_tables)})": mo.md(_tables_md),
         }
     )
