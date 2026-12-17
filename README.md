@@ -83,7 +83,7 @@ flowchart LR
 
 > 💡 **About `molab` previews**: Badges above show static pre-rendered outputs from [`notebooks/__marimo__/session/`](notebooks/__marimo__/session/). Run locally via Quickstart above for live LLM inference and interactive editing. After editing notebooks, refresh snapshots with `uv run marimo export session notebooks/`.
 
-📖 **Companion Textbook**: See [**`docs/RAG_REFERENCE_GUIDE.md`**](docs/RAG_REFERENCE_GUIDE.md) for the math, SQL cheat sheets, and architecture deep dives.
+📖 **Companion Docs**: See [**`docs/RAG_REFERENCE_GUIDE.md`**](docs/RAG_REFERENCE_GUIDE.md) for the math, SQL cheat sheets, and deep dives, and [**`docs/architecture.md`**](docs/architecture.md) for system architecture and Mermaid data-flow diagrams.
 
 ---
 
@@ -112,9 +112,9 @@ Decompose multi-part questions into sub-queries, inspect the live Mermaid execut
 ![Agentic RAG Live Mermaid Execution Flowchart and Sub-Query Planner in Notebook 3](assets/screenshots/03-agentic-rag.png)
 
 ### 5. Capstone Studio — Live A/B Pipeline Arena ([`04_final_project_studio.py`](notebooks/04_final_project_studio.py))
-Edit your own Markdown runbooks, toggle production stages live, and compare Basic Scratch RAG against Production RAG side by side.
+Upload local docs or edit Markdown runbooks, tune hybrid search, reranking, agentic verification, and abstention cutoffs (with optional `/v1/embeddings`), and compare Basic Scratch RAG against Production RAG side by side.
 
-![Capstone Studio Production Pipeline Controls and A/B Pipeline Arena in Notebook 4](assets/screenshots/04-capstone-arena.png)
+![Capstone Studio Production Pipeline Controls, Abstention Cutoff, and A/B Pipeline Arena in Notebook 4](assets/screenshots/04-capstone-arena.png)
 
 ### 6. Modular & GraphRAG — `HyDE`, Knowledge Graph & Convex Fusion ([`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py))
 Compose pre-retrieval query expansion (`HyDE` / Multi-Query), Knowledge Graph traversal, SQL metadata filtering, and Stage-2 reranking.
@@ -158,6 +158,7 @@ rag-tutor/
 │   ├── logo.png                   # RAG Tutor project logo
 │   └── screenshots/               # Notebook UI & visualization screenshots
 ├── docs/
+│   ├── architecture.md            # System architecture overview & Mermaid diagrams
 │   └── RAG_REFERENCE_GUIDE.md     # Beginner-to-Production Markdown Reference Guide
 ├── data/
 │   ├── ev-facts.txt               # 1-line-per-fact EV dataset for Notebook 1
