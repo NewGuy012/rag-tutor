@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.png" alt="RAG Tutor Logo" width="280"/>
+  <img src="assets/logo.png" alt="RAG Tutor Logo" width="260"/>
   <h1>🦉 RAG Tutor</h1>
   <p><strong>An Interactive RAG Curriculum &amp; Playground</strong></p>
   <p>
@@ -12,31 +12,25 @@
   </p>
 </div>
 
-> [!IMPORTANT]
-> **Local Mode with `llama.cpp` Is Preferred**: Run these notebooks locally (`uv run marimo edit ...`) with a local **`llama.cpp`** server (`Llama.app` or `llama-server` on `http://localhost:9931`) for live LLM answers; `molab` badges are read-only previews.
+> [!TIP]
+> **Run locally for live LLM answers:** `uv run marimo edit ...` connects to a local `llama.cpp` server (`http://localhost:9931`). The `molab` badges below open read-only notebook previews.
 
 ---
 
 ## ✨ Overview
 
-**RAG Tutor** is a hands-on curriculum for learning how **Retrieval-Augmented Generation (RAG)** works—starting from a 50-line pure-Python prototype ([inspired by Xuan-Son Nguyen's guide](https://huggingface.co/blog/ngxson/make-your-own-rag)) and progressing to a modular, production-style RAG studio.
+**RAG Tutor** is a hands-on, local-first curriculum for learning **Retrieval-Augmented Generation (RAG)**—starting from a 50-line pure-Python prototype ([inspired by Xuan-Son Nguyen's guide](https://huggingface.co/blog/ngxson/make-your-own-rag)) and progressing to a modular, production-style studio.
 
-- **Start from First Principles**: See why LLMs hallucinate, explore embeddings and cosine similarity visually, and build RAG in plain Python with no framework magic.
-- **Store & Search in DuckDB**: Experiment with document chunking, `FLOAT[128]` vector search, Okapi BM25 keyword search, and SQL metadata filtering.
-- **Add Production Techniques**: Compare Hybrid Search (RRF vs. Convex fusion), Cross-Encoder reranking, Agentic multi-hop verification, GraphRAG, and HyDE / Multi-Query expansion.
-- **Evaluate & Guardrail**: Measure **Recall@K**, **MRR**, **nDCG@K**, and **The RAG Triad** across a 15-case benchmark, and calibrate confidence cutoffs so pipelines abstain on out-of-corpus questions.
-- **Real-World Document Ingestion**: Convert multi-column PDFs, DOCX files, and messy HTML into clean Markdown & structure-preserving `HybridChunker` chunks via optional local [`docling-slim`](https://github.com/docling-project/docling) (with offline snapshots included).
-- **Local-First & Inspectable**: Powered by DuckDB, Marimo, and local `llama.cpp` inference (plus optional `/v1/embeddings`)—every score, rank shift, prompt, and citation trace is visible in the UI.
+- **First principles to production:** Build intuition for vectors and cosine similarity, then move through DuckDB (`FLOAT[N]` + Okapi BM25), Hybrid Search (RRF & Convex fusion), Cross-Encoder reranking, GraphRAG, and Agentic verification.
+- **Evaluation & guardrails:** Benchmark pipelines across a 15-case suite (**Recall@K**, **MRR**, **nDCG@K**, **The RAG Triad**) and calibrate abstention thresholds on out-of-corpus traps.
+- **Real-world ingestion:** Convert PDFs, DOCX, and HTML into clean chunks with optional local [`docling-slim`](https://github.com/docling-project/docling) and `HybridChunker` (offline snapshots included).
+- **Local-first & inspectable:** Powered by DuckDB, Marimo, and local `llama.cpp`—every score, rank shift, SQL query, and prompt trace is visible in the UI.
 
 ---
 
-## ⚡ Quickstart & Prerequisites
+## ⚡ Quickstart
 
-- **Prerequisites**: [`git`](https://git-scm.com/), **Python `>=3.15`**, [`uv`](https://docs.astral.sh/uv/) (installs `duckdb` & `marimo`), and a local [`llama.cpp`](https://github.com/ggml-org/llama.cpp) server on `http://localhost:9931` *(optional offline fallback is built in, but `llama.cpp` is preferred)*:
-  - **macOS**: Launch [**`Llama.app`**](https://github.com/ggml-org/Llama-macOS) with a GGUF chat model (e.g. `ggml-org/gemma-4-E4B-it-GGUF:Q8_0`).
-  - **CLI / Linux / Windows**: `llama-server -hf ggml-org/gemma-4-E4B-it-GGUF:Q8_0 --host 127.0.0.1 --port 9931`
-  - **Optional Neural Embeddings (`/v1/embeddings`)**: `llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --host 127.0.0.1 --port 9932` *(select **Neural** in Notebooks 04 & 06; otherwise 128-D local hash embeddings run offline)*
-  - **Optional Live Docling Ingestion (PDF/DOCX)**: `uv run --extra ingest marimo edit notebooks/07_document_ingestion.py` *(add `--extra ingest-ocr` for scanned-PDF OCR; plain `uv sync` stays lightweight and uses offline snapshots + native `.md`/`.txt`/`.html` parsers)*
+**Prerequisites:** [`git`](https://git-scm.com/), Python `>=3.15`, [`uv`](https://docs.astral.sh/uv/), and optionally a local [`llama.cpp`](https://github.com/ggml-org/llama.cpp) server on `http://localhost:9931` *(deterministic offline fallbacks are built in)*.
 
 ```bash
 git clone https://github.com/NewGuy012/rag-tutor.git && cd rag-tutor
@@ -44,7 +38,18 @@ uv sync
 uv run marimo edit notebooks/01_rag_fundamentals.py
 ```
 
-- **Other commands**: `uv run marimo run notebooks/04_final_project_studio.py` (app mode) · `uv run python -m unittest discover -s tests -v` (tests) · see **Notebooks** below for `02`–`07`.
+### Optional Backends & Commands
+
+- **Local LLM (`:9931`):** Launch [**`Llama.app`**](https://github.com/ggml-org/Llama-macOS) on macOS with a GGUF chat model, or run:
+  ```bash
+  llama-server -hf ggml-org/gemma-4-E4B-it-GGUF:Q8_0 --host 127.0.0.1 --port 9931
+  ```
+- **Neural embeddings (`:9932`, optional):** Serve `/v1/embeddings` *(select **Neural** in Notebooks 04 & 06; otherwise offline 128-D hash embeddings are used)*:
+  ```bash
+  llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --host 127.0.0.1 --port 9932
+  ```
+- **Live Docling ingestion (PDF/DOCX):** `uv run --extra ingest marimo edit notebooks/07_document_ingestion.py` *(add `--extra ingest-ocr` for scanned PDFs)*
+- **App mode & tests:** `uv run marimo run notebooks/04_final_project_studio.py` · `uv run python -m unittest discover -s tests -v`
 
 ---
 
@@ -53,15 +58,15 @@ uv run marimo edit notebooks/01_rag_fundamentals.py
 ```mermaid
 flowchart LR
     subgraph Index["1. Ingest & Index (Offline)"]
-        Docs["Docs (PDF / DOCX / HTML / MD)"] --> Ingest["Stage-0 Ingest (Opt. Docling)"]
+        Docs["PDF / DOCX / HTML / MD"] --> Ingest["Stage-0 Ingest (Opt. Docling)"]
         Ingest --> Split["Chunk & Embed"]
-        Split --> DB[("DuckDB (Vectors + BM25)")]
+        Split --> DB[("DuckDB\nVectors + BM25")]
     end
 
     subgraph Ask["2. Retrieve & Generate (Online)"]
-        Q["User Question"] --> Search["Hybrid Search + Reranker"]
+        Q["Question"] --> Search["Hybrid Search + Reranker"]
         DB --> Search
-        Search --> Prompt["Augmented Prompt (Top-K)"]
+        Search --> Prompt["Top-K Context Prompt"]
         Prompt --> LLM["Local llama.cpp (:9931)"]
         LLM --> Ans["Grounded Cited Answer"]
     end
@@ -71,80 +76,66 @@ flowchart LR
 
 ## 🗺️ Notebooks
 
-| Notebook | Read-Only Preview | Focus |
+| Notebook | Preview | What You'll Explore |
 | :--- | :--- | :--- |
-| **[`01_rag_fundamentals.py`](notebooks/01_rag_fundamentals.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/01_rag_fundamentals.py) | **Fundamentals**: Hallucinations vs. RAG, 2D vector compass, PCA map, 128-D barcode, and 50-line scratch RAG. |
-| **[`02_chunking_and_duckdb.py`](notebooks/02_chunking_and_duckdb.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/02_chunking_and_duckdb.py) | **Chunking & DuckDB**: Chunk boundaries/overlap minimap, `FLOAT[128]` indexing, and read-only SQL playground. |
-| **[`03_advanced_rag.py`](notebooks/03_advanced_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/03_advanced_rag.py) | **Production RAG**: Hybrid search (BM25 + RRF), Cross-Encoder reranking, and Agentic verification. |
-| **[`04_final_project_studio.py`](notebooks/04_final_project_studio.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/04_final_project_studio.py) | **Capstone Studio**: Paste Markdown or upload local PDF/DOCX/HTML docs, toggle pipeline stages live, and compare Basic vs. Production in an A/B Arena. |
-| **[`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/05_advanced_modular_graph_rag.py) | **Graph & Modular RAG**: Dense + Sparse + Knowledge Graph + SQL filters, RRF vs. Convex fusion, HyDE, and Multi-Query. |
-| **[`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/06_evaluation_and_guardrails.py) | **Evaluation & Guardrails**: Toy Hash vs. `/v1/embeddings`, abstention threshold sweeps, IR leaderboard (Recall/MRR/nDCG), and RAG Triad scoring. |
-| **[`07_document_ingestion.py`](notebooks/07_document_ingestion.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/07_document_ingestion.py) | **Stage-0 Document Ingestion**: Naive extraction vs. local Docling (Layout + TableFormer), Fixed vs. Markdown vs. `HybridChunker`, and downstream DuckDB RAG proof. |
+| **[`01_rag_fundamentals.py`](notebooks/01_rag_fundamentals.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/01_rag_fundamentals.py) | Hallucinations vs. RAG, 2D vector compass, PCA map, 128-D barcode, and 50-line scratch RAG |
+| **[`02_chunking_and_duckdb.py`](notebooks/02_chunking_and_duckdb.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/02_chunking_and_duckdb.py) | Chunk boundaries & overlap minimap, DuckDB `FLOAT[128]` indexing, and read-only SQL playground |
+| **[`03_advanced_rag.py`](notebooks/03_advanced_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/03_advanced_rag.py) | Hybrid search (BM25 + RRF), Cross-Encoder reranking, and Agentic multi-hop verification |
+| **[`04_final_project_studio.py`](notebooks/04_final_project_studio.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/04_final_project_studio.py) | Capstone A/B Arena: upload PDF/DOCX/HTML or edit Markdown, toggle stages, and compare Basic vs. Production |
+| **[`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/05_advanced_modular_graph_rag.py) | Dense + Sparse + Knowledge Graph + SQL filters, RRF vs. Convex fusion, HyDE, and Multi-Query |
+| **[`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/06_evaluation_and_guardrails.py) | Hash vs. `/v1/embeddings`, abstention threshold sweeps, Recall/MRR/nDCG leaderboard, and RAG Triad |
+| **[`07_document_ingestion.py`](notebooks/07_document_ingestion.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/07_document_ingestion.py) | Naive vs. Docling (Layout + TableFormer), Fixed vs. Markdown vs. `HybridChunker`, and DuckDB RAG proof |
 
-> 💡 **About `molab` previews**: Badges above show static pre-rendered outputs from [`notebooks/__marimo__/session/`](notebooks/__marimo__/session/). Run locally via Quickstart above for live LLM inference and interactive editing. After editing notebooks, refresh snapshots with `uv run marimo export session notebooks/`.
-
-📖 **Companion Docs**: See [**`docs/RAG_REFERENCE_GUIDE.md`**](docs/RAG_REFERENCE_GUIDE.md) for the math, SQL cheat sheets, and deep dives, and [**`docs/architecture.md`**](docs/architecture.md) for system architecture and Mermaid data-flow diagrams.
+- **Preview snapshots:** `molab` links render pre-saved outputs from [`notebooks/__marimo__/session/`](notebooks/__marimo__/session/); refresh them after edits with `uv run marimo export session notebooks/`.
+- **Companion docs:** Read [**`docs/RAG_REFERENCE_GUIDE.md`**](docs/RAG_REFERENCE_GUIDE.md) for the math and SQL cheat sheets, and [**`docs/architecture.md`**](docs/architecture.md) for the system architecture and security boundaries.
 
 ---
 
 ## 📸 Screenshots
 
-All screenshots below are captured from local `marimo run` sessions connected to `Llama.app` (`ggml-org/gemma-4-E4B-it-GGUF:Q8_0` on `http://localhost:9931`).
+Captured from local `marimo run` sessions connected to `Llama.app` (`ggml-org/gemma-4-E4B-it-GGUF:Q8_0` on `:9931`).
 
-### 1. Fundamentals — 2D Embedding Space & 128-D Barcode ([`01_rag_fundamentals.py`](notebooks/01_rag_fundamentals.py))
-Explore a live PCA projection of 128-D embeddings, Top-N cosine similarity matches, and per-dimension dot-product contributions.
-
-![2D Embedding Space PCA Map and 128-D Barcode Inspector in Notebook 1](assets/screenshots/01-embedding-space.png)
-
-### 2. Chunking & DuckDB — Document Chunking & Overlap Lab ([`02_chunking_and_duckdb.py`](notebooks/02_chunking_and_duckdb.py))
-Compare Markdown section-aware splitting against fixed-character sliding windows with swimlane boundaries and amber overlap zones.
-
-![Interactive Document Chunking Minimap and Overlap Visualizer in Notebook 2](assets/screenshots/02-chunking-lab.png)
-
-### 3. Production RAG — Hybrid Search (`BM25 + Vector + RRF`) ([`03_advanced_rag.py`](notebooks/03_advanced_rag.py))
-Tune fusion weight `α` and RRF smoothing constant `k` to inspect stacked semantic/lexical score contributions and the rank discount curve.
-
-![Hybrid Search Reciprocal Rank Fusion Decomposition and Rank Discount Curve in Notebook 3](assets/screenshots/03-hybrid-rrf.png)
-
-### 4. Production RAG — Agentic Multi-Hop Execution Graph ([`03_advanced_rag.py`](notebooks/03_advanced_rag.py))
-Decompose multi-part questions into sub-queries, inspect the live Mermaid execution graph, and verify retrieval confidence before synthesis.
-
-![Agentic RAG Live Mermaid Execution Flowchart and Sub-Query Planner in Notebook 3](assets/screenshots/03-agentic-rag.png)
-
-### 5. Capstone Studio — Live A/B Pipeline Arena ([`04_final_project_studio.py`](notebooks/04_final_project_studio.py))
-Upload local docs or edit Markdown runbooks, tune hybrid search, reranking, agentic verification, and abstention cutoffs (with optional `/v1/embeddings`), and compare Basic Scratch RAG against Production RAG side by side.
+### Notebook 04 — Capstone A/B Pipeline Arena ([`04_final_project_studio.py`](notebooks/04_final_project_studio.py))
+Upload local docs or edit Markdown runbooks, tune pipeline stages and abstention cutoffs, and compare Basic Scratch RAG against Production RAG side by side.
 
 ![Capstone Studio Production Pipeline Controls, Abstention Cutoff, and A/B Pipeline Arena in Notebook 4](assets/screenshots/04-capstone-arena.png)
 
-### 6. Modular & GraphRAG — `HyDE`, Knowledge Graph & Convex Fusion ([`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py))
-Compose pre-retrieval query expansion (`HyDE` / Multi-Query), Knowledge Graph traversal, SQL metadata filtering, and Stage-2 reranking.
-
-![Modular RAG Composer with HyDE, Knowledge Graph Traversal, and Convex Blend in Notebook 5](assets/screenshots/05-modular-composer.png)
-
-### 7. Evaluation & Guardrails — Abstention Cutoff Sweep ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
-Calibrate retrieval confidence thresholds on out-of-corpus traps to trigger clean abstentions and trace retention vs. refusal trade-offs across the 15-case benchmark.
-
-![Abstention Cutoff Guardrail and Retention vs Refusal Sweep Curve in Notebook 6](assets/screenshots/06-abstention-guardrail.png)
-
-### 8. Evaluation & Guardrails — IR Leaderboard & RAG Triad ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
-Benchmark your custom pipeline against four baselines on Recall@K, MRR, nDCG@K, Abstention Accuracy, and **The RAG Triad**.
+### Notebook 06 — IR Leaderboard & RAG Triad ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
+Benchmark custom pipelines against four baselines across Recall@K, MRR, nDCG@K, Abstention Accuracy, and **The RAG Triad**.
 
 ![Pipeline Evaluation Leaderboard and RAG Triad Evaluation Scorecard in Notebook 6](assets/screenshots/06-evaluation-guardrails.png)
 
-### 9. Stage-0 Ingestion — Naive vs. Layout-Aware Docling Parsing ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
-Compare interleaved raw PDF text dumps against local `docling-slim` layout analysis and **TableFormer** Markdown extraction.
+<details>
+<summary><strong>More screenshots: Notebooks 01–03, 05, 06 &amp; 07 (9 images)</strong></summary>
 
+#### Notebook 01 — 2D Embedding Space & 128-D Barcode ([`01_rag_fundamentals.py`](notebooks/01_rag_fundamentals.py))
+![2D Embedding Space PCA Map and 128-D Barcode Inspector in Notebook 1](assets/screenshots/01-embedding-space.png)
+
+#### Notebook 02 — Chunking & Overlap Minimap ([`02_chunking_and_duckdb.py`](notebooks/02_chunking_and_duckdb.py))
+![Interactive Document Chunking Minimap and Overlap Visualizer in Notebook 2](assets/screenshots/02-chunking-lab.png)
+
+#### Notebook 03 — Hybrid Search (`BM25 + Vector + RRF`) ([`03_advanced_rag.py`](notebooks/03_advanced_rag.py))
+![Hybrid Search Reciprocal Rank Fusion Decomposition and Rank Discount Curve in Notebook 3](assets/screenshots/03-hybrid-rrf.png)
+
+#### Notebook 03 — Agentic Multi-Hop Execution Graph ([`03_advanced_rag.py`](notebooks/03_advanced_rag.py))
+![Agentic RAG Live Mermaid Execution Flowchart and Sub-Query Planner in Notebook 3](assets/screenshots/03-agentic-rag.png)
+
+#### Notebook 05 — `HyDE`, Knowledge Graph & Convex Fusion ([`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py))
+![Modular RAG Composer with HyDE, Knowledge Graph Traversal, and Convex Blend in Notebook 5](assets/screenshots/05-modular-composer.png)
+
+#### Notebook 06 — Abstention Cutoff Sweep ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
+![Abstention Cutoff Guardrail and Retention vs Refusal Sweep Curve in Notebook 6](assets/screenshots/06-abstention-guardrail.png)
+
+#### Notebook 07 — Naive vs. Docling Parsing ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
 ![Naive Raw PDF Extraction vs Layout-Aware Docling Markdown in Notebook 7](assets/screenshots/07-docling-ingestion.png)
 
-### 10. Stage-0 Ingestion — Structure-Aware Chunking Audit ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
-Audit Fixed-Window, Markdown Section-Aware, and Docling `HybridChunker` side by side on table integrity and heading provenance.
-
+#### Notebook 07 — 3-Way Structure-Aware Chunking Audit ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
 ![Stage-0 Ingestion and 3-Way Structure-Aware Chunking Audit in Notebook 7](assets/screenshots/07-chunking-audit.png)
 
-### 11. Stage-0 Ingestion — Downstream RAG Proof ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
-Query both indexes live in DuckDB with `Llama.app` to verify how preserving tables rescues exact metric lookups (`TABLE-SLICE-09` vs. `DOCLING-TF-94`).
-
+#### Notebook 07 — Downstream DuckDB RAG Proof ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
 ![Downstream DuckDB RAG Comparison of Naive Index vs Docling Index in Notebook 7](assets/screenshots/07-rag-proof.png)
+
+</details>
 
 ---
 
@@ -152,42 +143,16 @@ Query both indexes live in DuckDB with `Llama.app` to verify how preserving tabl
 
 ```text
 rag-tutor/
-├── pyproject.toml                 # Astral uv project & dependencies
-├── README.md                      # Quickstart & curriculum overview
-├── assets/
-│   ├── logo.png                   # RAG Tutor project logo
-│   └── screenshots/               # Notebook UI & visualization screenshots
-├── docs/
-│   ├── architecture.md            # System architecture overview & Mermaid diagrams
-│   └── RAG_REFERENCE_GUIDE.md     # Beginner-to-Production Markdown Reference Guide
-├── data/
-│   ├── ev-facts.txt               # 1-line-per-fact EV dataset for Notebook 1
-│   ├── sample_docs/               # Multi-document Markdown corpus for Notebooks 2–6
-│   └── sample_ingest/             # Multi-column PDF, messy HTML & offline Docling snapshots
-├── src/
-│   └── rag_tutor/
-│       ├── llm_backend.py         # llama.cpp / Llama.app client (:9931/v1) + /v1/embeddings + local hash
-│       ├── scratch_rag.py         # Pure-Python cosine similarity, text/vector helpers & guardrails
-│       ├── ingestor.py            # Hardened Stage-0 ingestion (native + optional docling-slim & HybridChunker)
-│       ├── chunker.py             # Fixed-window, Markdown chunkers & corpus loader
-│       ├── duckdb_store.py        # DuckDB FLOAT[N] vector + Okapi BM25 + SQL filters
-│       ├── hybrid_search.py       # RRF-K60 & Min-Max Convex Combination fusion engine
-│       ├── reranker.py            # Stage-2 Cross-Encoder reranker with min_score cutoff
-│       ├── agentic_rag.py         # Query planner, iterative retriever & verifier
-│       ├── modular_graph_rag.py   # KnowledgeGraphStore, HyDE/Multi-Query & Modular RAG
-│       ├── evaluator.py           # 15-case IR benchmark, abstention sweep & RAG Triad scorer
-│       └── visualizations.py      # Interactive SVG, PCA map, Triad, Leaderboard & Mermaid builders
-├── notebooks/
-│   ├── 01_rag_fundamentals.py
-│   ├── 02_chunking_and_duckdb.py
-│   ├── 03_advanced_rag.py
-│   ├── 04_final_project_studio.py
-│   ├── 05_advanced_modular_graph_rag.py
-│   ├── 06_evaluation_and_guardrails.py
-│   └── 07_document_ingestion.py
-└── tests/
-    └── test_rag_tutor.py
+├── notebooks/       # 7 interactive Marimo notebooks + pre-rendered session snapshots
+├── src/rag_tutor/   # Core RAG pipelines, DuckDB store, evaluators & SVG visualizations
+├── data/            # EV facts, sample Markdown corpus, PDFs/HTML & Docling snapshots
+├── docs/            # System architecture diagrams & beginner-to-production guide
+├── assets/          # Project logo and UI screenshots
+├── tests/           # Unit test suite
+└── pyproject.toml   # Project metadata & uv dependencies
 ```
+
+> See [**`docs/architecture.md`**](docs/architecture.md) for the full module reference and Mermaid data-flow diagrams.
 
 ---
 
