@@ -19,6 +19,8 @@
 
 ## ✨ Overview
 
+![2D Embedding Space PCA Map and 128-D Barcode Inspector in Notebook 1](assets/screenshots/01-embedding-space.png)
+
 **RAG Tutor** is a hands-on, local-first curriculum for learning **Retrieval-Augmented Generation (RAG)**—starting from a 50-line pure-Python prototype ([inspired by Xuan-Son Nguyen's guide](https://huggingface.co/blog/ngxson/make-your-own-rag)) and progressing to a modular, production-style studio.
 
 - **First principles to production:** Build intuition for vectors and cosine similarity, then move through DuckDB (`FLOAT[N]` + Okapi BM25), Hybrid Search (RRF & Convex fusion), Cross-Encoder reranking, GraphRAG, and Agentic verification.
@@ -88,54 +90,6 @@ flowchart LR
 
 - **Preview snapshots:** `molab` links render pre-saved outputs from [`notebooks/__marimo__/session/`](notebooks/__marimo__/session/); refresh them after edits with `uv run marimo export session notebooks/`.
 - **Companion docs:** Read [**`docs/RAG_REFERENCE_GUIDE.md`**](docs/RAG_REFERENCE_GUIDE.md) for the math and SQL cheat sheets, and [**`docs/architecture.md`**](docs/architecture.md) for the system architecture and security boundaries.
-
----
-
-## 📸 Screenshots
-
-Captured from local `marimo run` sessions connected to `Llama.app` (`ggml-org/gemma-4-E4B-it-GGUF:Q8_0` on `:9931`).
-
-### Notebook 04 — Capstone A/B Pipeline Arena ([`04_final_project_studio.py`](notebooks/04_final_project_studio.py))
-Upload local docs or edit Markdown runbooks, tune pipeline stages and abstention cutoffs, and compare Basic Scratch RAG against Production RAG side by side.
-
-![Capstone Studio Production Pipeline Controls, Abstention Cutoff, and A/B Pipeline Arena in Notebook 4](assets/screenshots/04-capstone-arena.png)
-
-### Notebook 06 — IR Leaderboard & RAG Triad ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
-Benchmark custom pipelines against four baselines across Recall@K, MRR, nDCG@K, Abstention Accuracy, and **The RAG Triad**.
-
-![Pipeline Evaluation Leaderboard and RAG Triad Evaluation Scorecard in Notebook 6](assets/screenshots/06-evaluation-guardrails.png)
-
-<details>
-<summary><strong>More screenshots: Notebooks 01–03, 05, 06 &amp; 07 (9 images)</strong></summary>
-
-#### Notebook 01 — 2D Embedding Space & 128-D Barcode ([`01_rag_fundamentals.py`](notebooks/01_rag_fundamentals.py))
-![2D Embedding Space PCA Map and 128-D Barcode Inspector in Notebook 1](assets/screenshots/01-embedding-space.png)
-
-#### Notebook 02 — Chunking & Overlap Minimap ([`02_chunking_and_duckdb.py`](notebooks/02_chunking_and_duckdb.py))
-![Interactive Document Chunking Minimap and Overlap Visualizer in Notebook 2](assets/screenshots/02-chunking-lab.png)
-
-#### Notebook 03 — Hybrid Search (`BM25 + Vector + RRF`) ([`03_advanced_rag.py`](notebooks/03_advanced_rag.py))
-![Hybrid Search Reciprocal Rank Fusion Decomposition and Rank Discount Curve in Notebook 3](assets/screenshots/03-hybrid-rrf.png)
-
-#### Notebook 03 — Agentic Multi-Hop Execution Graph ([`03_advanced_rag.py`](notebooks/03_advanced_rag.py))
-![Agentic RAG Live Mermaid Execution Flowchart and Sub-Query Planner in Notebook 3](assets/screenshots/03-agentic-rag.png)
-
-#### Notebook 05 — `HyDE`, Knowledge Graph & Convex Fusion ([`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py))
-![Modular RAG Composer with HyDE, Knowledge Graph Traversal, and Convex Blend in Notebook 5](assets/screenshots/05-modular-composer.png)
-
-#### Notebook 06 — Abstention Cutoff Sweep ([`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py))
-![Abstention Cutoff Guardrail and Retention vs Refusal Sweep Curve in Notebook 6](assets/screenshots/06-abstention-guardrail.png)
-
-#### Notebook 07 — Naive vs. Docling Parsing ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
-![Naive Raw PDF Extraction vs Layout-Aware Docling Markdown in Notebook 7](assets/screenshots/07-docling-ingestion.png)
-
-#### Notebook 07 — 3-Way Structure-Aware Chunking Audit ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
-![Stage-0 Ingestion and 3-Way Structure-Aware Chunking Audit in Notebook 7](assets/screenshots/07-chunking-audit.png)
-
-#### Notebook 07 — Downstream DuckDB RAG Proof ([`07_document_ingestion.py`](notebooks/07_document_ingestion.py))
-![Downstream DuckDB RAG Comparison of Naive Index vs Docling Index in Notebook 7](assets/screenshots/07-rag-proof.png)
-
-</details>
 
 ---
 
