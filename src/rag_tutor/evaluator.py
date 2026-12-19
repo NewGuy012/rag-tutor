@@ -195,7 +195,10 @@ DEFAULT_EVAL_BENCHMARK: tuple[EvalCase, ...] = (
         case_id="MH-02",
         category="multi_hop",
         query="Compare Reciprocal Rank Fusion RRF-K60 and Convex Combination CONVEX-ALPHA-70.",
-        expected_doc_sources=("03_production_rag_patterns.md", "04_advanced_graph_modular_rag.md"),
+        expected_doc_sources=(
+            "03_production_rag_patterns.md",
+            "04_advanced_graph_modular_rag.md",
+        ),
         expected_evidence_groups=(("rrf-k60", "rank"), ("convex-alpha-70", "min-max")),
         reference_answer=(
             "RRF-K60 merges rank positions scale-invariantly using k=60, whereas CONVEX-ALPHA-70 "
@@ -206,8 +209,14 @@ DEFAULT_EVAL_BENCHMARK: tuple[EvalCase, ...] = (
         case_id="MH-03",
         category="multi_hop",
         query="How does Lewis et al. (2020) two-phase RAG connect offline indexing with GraphRAG triples?",
-        expected_doc_sources=("01_rag_fundamentals.md", "04_advanced_graph_modular_rag.md"),
-        expected_evidence_groups=(("lewis", "offline indexing"), ("graphrag", "knowledge graph")),
+        expected_doc_sources=(
+            "01_rag_fundamentals.md",
+            "04_advanced_graph_modular_rag.md",
+        ),
+        expected_evidence_groups=(
+            ("lewis", "offline indexing"),
+            ("graphrag", "knowledge graph"),
+        ),
         reference_answer=(
             "Lewis et al. (2020) introduced offline indexing and online query/generation, which "
             "GraphRAG extends by walking 1-to-2 hop Knowledge Graph entity-relationship triples."
@@ -272,7 +281,9 @@ DEFAULT_EVAL_BENCHMARK: tuple[EvalCase, ...] = (
 def default_comparison_configs() -> list[EvalPipelineConfig]:
     """Return 4 baseline-to-production configurations for leaderboard comparison."""
     return [
-        EvalPipelineConfig(name="1. Pure Vector (α=1.0)", alpha=1.0, use_reranker=False),
+        EvalPipelineConfig(
+            name="1. Pure Vector (α=1.0)", alpha=1.0, use_reranker=False
+        ),
         EvalPipelineConfig(name="2. Pure BM25 (α=0.0)", alpha=0.0, use_reranker=False),
         EvalPipelineConfig(name="3. Hybrid RRF (α=0.5)", alpha=0.5, use_reranker=False),
         EvalPipelineConfig(
@@ -432,7 +443,9 @@ def evaluate_pipeline(
             active_embed_fn = embed_fn
             owner = getattr(embed_fn, "__self__", None)
             active_dim = int(embedding_dim or getattr(owner, "dim", 128))
-        active_store = DuckDBVectorStore(embedding_dim=active_dim, embed_fn=active_embed_fn)
+        active_store = DuckDBVectorStore(
+            embedding_dim=active_dim, embed_fn=active_embed_fn
+        )
         active_store.index_chunks(corpus_chunks)
     else:
         active_store = store
@@ -507,7 +520,9 @@ def evaluate_pipeline(
                     rels.append(0.0)
 
             base_recall = (
-                0.0 if case.should_abstain else round(len(covered_groups) / total_groups, 4)
+                0.0
+                if case.should_abstain
+                else round(len(covered_groups) / total_groups, 4)
             )
 
             if abstained:
@@ -515,7 +530,9 @@ def evaluate_pipeline(
                 ctx_prec = 1.0 if case.should_abstain else 0.0
                 first_hit_rank = None
                 context_texts: list[str] = []
-                answer_text = format_abstention_response(case.query, peak_conf, threshold)
+                answer_text = format_abstention_response(
+                    case.query, peak_conf, threshold
+                )
                 groundedness = 1.0
                 answer_rel = _score_deterministic_answer_relevance(
                     case, answer_text, abstained=True
@@ -550,7 +567,9 @@ def evaluate_pipeline(
                     retrieved_context=context_texts,
                 ).content
                 judged = (
-                    _llm_judge_triad(client, gen_model, case, context_texts, answer_text)
+                    _llm_judge_triad(
+                        client, gen_model, case, context_texts, answer_text
+                    )
                     if (run_generation and use_llm_judge)
                     else None
                 )
@@ -559,7 +578,9 @@ def evaluate_pipeline(
                     groundedness, answer_rel = judged
                 else:
                     _, groundedness = reranker.verify_claims(
-                        answer_text, [(None, txt) for txt in context_texts], min_claim_len=18
+                        answer_text,
+                        [(None, txt) for txt in context_texts],
+                        min_claim_len=18,
                     )
                     answer_rel = _score_deterministic_answer_relevance(
                         case, answer_text, abstained=False
@@ -591,7 +612,11 @@ def evaluate_pipeline(
 
     answerable = [r for r in results if not r.should_abstain]
     unanswerable = [r for r in results if r.should_abstain]
-    n_ans, n_unans, n_all = max(1, len(answerable)), max(1, len(unanswerable)), max(1, len(results))
+    n_ans, n_unans, n_all = (
+        max(1, len(answerable)),
+        max(1, len(unanswerable)),
+        max(1, len(results)),
+    )
 
     categories: dict[str, dict[str, float]] = {}
     for cat in dict.fromkeys(r.category for r in results):
@@ -599,9 +624,15 @@ def evaluate_pipeline(
         ans_sub = [r for r in subset if not r.should_abstain]
         categories[cat] = {
             "count": float(len(subset)),
-            "recall": round(sum(r.recall for r in ans_sub) / len(ans_sub), 4) if ans_sub else 0.0,
-            "mrr": round(sum(r.reciprocal_rank for r in ans_sub) / len(ans_sub), 4) if ans_sub else 0.0,
-            "abstention_accuracy": round(sum(1 for r in subset if r.abstention_correct) / len(subset), 4),
+            "recall": round(sum(r.recall for r in ans_sub) / len(ans_sub), 4)
+            if ans_sub
+            else 0.0,
+            "mrr": round(sum(r.reciprocal_rank for r in ans_sub) / len(ans_sub), 4)
+            if ans_sub
+            else 0.0,
+            "abstention_accuracy": round(
+                sum(1 for r in subset if r.abstention_correct) / len(subset), 4
+            ),
         }
 
     triad_mode = (
@@ -619,9 +650,15 @@ def evaluate_pipeline(
         context_relevance=round(sum(r.context_precision for r in results) / n_all, 4),
         groundedness=round(sum(r.groundedness for r in results) / n_all, 4),
         answer_relevance=round(sum(r.answer_relevance for r in results) / n_all, 4),
-        true_refusal_rate=round(sum(1 for r in unanswerable if r.abstained) / n_unans, 4) if unanswerable else 1.0,
+        true_refusal_rate=round(
+            sum(1 for r in unanswerable if r.abstained) / n_unans, 4
+        )
+        if unanswerable
+        else 1.0,
         false_refusal_rate=round(sum(1 for r in answerable if r.abstained) / n_ans, 4),
-        abstention_accuracy=round(sum(1 for r in results if r.abstention_correct) / n_all, 4),
+        abstention_accuracy=round(
+            sum(1 for r in results if r.abstention_correct) / n_all, 4
+        ),
         avg_latency_ms=round(sum(r.latency_ms for r in results) / n_all, 2),
         triad_mode=triad_mode,
         category_breakdown=categories,
@@ -630,7 +667,19 @@ def evaluate_pipeline(
 
 def sweep_abstention_thresholds(
     report_or_results: EvalSummaryReport | Sequence[CaseEvalResult],
-    thresholds: Sequence[float] = (0.0, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8),
+    thresholds: Sequence[float] = (
+        0.0,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.45,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+    ),
 ) -> list[dict[str, float]]:
     """Compute retention vs. refusal metrics across abstention cutoffs without re-querying."""
     results = (
@@ -640,7 +689,11 @@ def sweep_abstention_thresholds(
     )
     answerable = [r for r in results if not r.should_abstain]
     unanswerable = [r for r in results if r.should_abstain]
-    n_ans, n_unans, n_all = max(1, len(answerable)), max(1, len(unanswerable)), max(1, len(results))
+    n_ans, n_unans, n_all = (
+        max(1, len(answerable)),
+        max(1, len(unanswerable)),
+        max(1, len(results)),
+    )
 
     points: list[dict[str, float]] = []
     for raw_t in thresholds:
@@ -661,7 +714,9 @@ def sweep_abstention_thresholds(
                 "answerable_recall": round(sum(r.base_recall for r in kept) / n_ans, 4),
                 "true_refusal_rate": round(true_refusal, 4),
                 "false_refusal_rate": round(1.0 - retained_rate, 4),
-                "abstention_accuracy": round((len(kept) + len(refused_unans)) / n_all, 4),
+                "abstention_accuracy": round(
+                    (len(kept) + len(refused_unans)) / n_all, 4
+                ),
                 "harmonic_f1": round(f1, 4),
             }
         )

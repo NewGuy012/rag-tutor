@@ -199,7 +199,11 @@ def _(
                 ),
                 kind="success",
             )
-        except (DoclingNotInstalledError, IngestionValidationError, RuntimeError) as _exc:
+        except (
+            DoclingNotInstalledError,
+            IngestionValidationError,
+            RuntimeError,
+        ) as _exc:
             upload_callout = mo.callout(
                 mo.md(f"**Upload skipped:** {html.escape(str(_exc))}"),
                 kind="warn",

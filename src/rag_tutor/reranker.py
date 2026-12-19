@@ -47,7 +47,8 @@ class CrossEncoderReranker:
         c_set, q_set = set(c_tokens), set(q_tokens)
         coverage = len(q_set & c_set) / len(q_set)
         best_sent_coverage = max(
-            len(q_set & set(tokenize(sent, stem=False, drop_stopwords=True))) / len(q_set)
+            len(q_set & set(tokenize(sent, stem=False, drop_stopwords=True)))
+            / len(q_set)
             for sent in sentences
         )
 

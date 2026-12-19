@@ -151,7 +151,9 @@ class LocalEmbeddingEngine:
             for tok in tokens:
                 if tok in STOPWORDS:
                     continue
-                digest = hashlib.md5(tok.encode("utf-8"), usedforsecurity=False).digest()
+                digest = hashlib.md5(
+                    tok.encode("utf-8"), usedforsecurity=False
+                ).digest()
                 slot1 = lex_start + (int.from_bytes(digest[0:2], "little") % lex_span)
                 sign1 = 1.0 if (digest[2] & 1) == 0 else -1.0
                 slot2 = lex_start + (int.from_bytes(digest[4:6], "little") % lex_span)
@@ -311,7 +313,9 @@ class LlamaMacOSClient:
         cleaned = [t.strip() for t in texts]
         non_empty_indices = [idx for idx, txt in enumerate(cleaned) if txt]
         if not non_empty_indices:
-            raise ValueError("Cannot embed blank-only inputs without a known dimension.")
+            raise ValueError(
+                "Cannot embed blank-only inputs without a known dimension."
+            )
 
         step = max(1, min(32, int(batch_size)))
         vectors_by_idx: dict[int, list[float]] = {}
@@ -343,9 +347,13 @@ class LlamaMacOSClient:
                         or not isinstance(idx, int)
                         or not (0 <= idx < len(batch_inputs))
                     ):
-                        raise ValueError("Invalid embedding index in /v1/embeddings data.")
+                        raise ValueError(
+                            "Invalid embedding index in /v1/embeddings data."
+                        )
                     if entries[idx] is not None:
-                        raise ValueError("Duplicate embedding index in /v1/embeddings data.")
+                        raise ValueError(
+                            "Duplicate embedding index in /v1/embeddings data."
+                        )
                     entries[idx] = item
                 ordered_entries = [item for item in entries if item is not None]
             else:
@@ -379,16 +387,16 @@ class LlamaMacOSClient:
     ) -> list[list[float]]:
         """Query `POST /v1/embeddings` on the local OpenAI-compatible server."""
         if model == "educational-fallback":
-            raise ValueError("Cannot query /v1/embeddings in educational-fallback mode.")
+            raise ValueError(
+                "Cannot query /v1/embeddings in educational-fallback mode."
+            )
         if not texts:
             return []
         return self._embed_with_selected_model(
             texts, self._resolve_model(model), batch_size=batch_size
         )
 
-    def check_embeddings(
-        self, model: str | None = None
-    ) -> tuple[bool, int, str]:
+    def check_embeddings(self, model: str | None = None) -> tuple[bool, int, str]:
         """Probe `POST /v1/embeddings` to check availability and vector dimension."""
         if model == "educational-fallback":
             return (
@@ -399,7 +407,9 @@ class LlamaMacOSClient:
         online, models, health_msg = self.check_health()
         if not online:
             return False, 0, f"Neural embeddings unavailable ({health_msg})"
-        probe_model = model if (model and model != "auto") else (models[0] if models else None)
+        probe_model = (
+            model if (model and model != "auto") else (models[0] if models else None)
+        )
         try:
             vecs = self._embed_with_selected_model(
                 ["RAG Tutor embedding dimension probe"], probe_model
@@ -456,7 +466,11 @@ class LlamaMacOSClient:
                     payload=body,
                 )
                 choices = resp_json.get("choices")
-                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                if (
+                    isinstance(choices, list)
+                    and choices
+                    and isinstance(choices[0], dict)
+                ):
                     msg = choices[0].get("message")
                     content = (
                         str(msg.get("content") or "").strip()
@@ -469,7 +483,7 @@ class LlamaMacOSClient:
                         backend="llama-macos",
                         latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
                     )
-            except (OSError, http.client.HTTPException, TypeError, ValueError):
+            except OSError, http.client.HTTPException, TypeError, ValueError:
                 pass
 
         fallback_text = self._synthesize_educational_response(
@@ -580,10 +594,13 @@ class LlamaEmbeddingEngine:
                         )
                     for txt, vec in zip(missing, vecs):
                         self._cache_put(txt, vec)
-                except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
-                    self.status_message = (
-                        f"Neural /v1/embeddings runtime fallback ({exc.__class__.__name__}: {exc})."
-                    )
+                except (
+                    OSError,
+                    http.client.HTTPException,
+                    TypeError,
+                    ValueError,
+                ) as exc:
+                    self.status_message = f"Neural /v1/embeddings runtime fallback ({exc.__class__.__name__}: {exc})."
                     for txt in missing:
                         transient[txt] = self._fallback_embed(txt)
             else:
@@ -621,7 +638,10 @@ def resolve_embedder(
                 fallback,
                 f"Invalid loopback URL ({exc}); using {fallback.dim}-D local hash fallback.",
             )
-    return fallback, f"Local deterministic {fallback.dim}-D hash + cluster embedder active."
+    return (
+        fallback,
+        f"Local deterministic {fallback.dim}-D hash + cluster embedder active.",
+    )
 
 
 @functools.lru_cache(maxsize=1)

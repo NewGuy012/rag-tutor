@@ -86,7 +86,9 @@ def _():
 def _(docling_ok, llm_client, mo, sample_files):
     is_online, _models, llm_status = llm_client.check_health()
     _opts = _models or ["educational-fallback"]
-    model_dropdown = mo.ui.dropdown(options=_opts, value=_opts[0], label="Llama.app Model:")
+    model_dropdown = mo.ui.dropdown(
+        options=_opts, value=_opts[0], label="Llama.app Model:"
+    )
     thinking_toggle = mo.ui.switch(value=False, label="Enable Thinking")
 
     _sample_names = list(sample_files.keys()) or ["apollo_architecture_report.pdf"]
@@ -142,7 +144,11 @@ def _(
         _up = upload_ctl.value[0]
         try:
             ingested_doc = ingest_bytes(_up.name, _up.contents, options=_opts)
-        except (DoclingNotInstalledError, IngestionValidationError, RuntimeError) as _exc:
+        except (
+            DoclingNotInstalledError,
+            IngestionValidationError,
+            RuntimeError,
+        ) as _exc:
             ingest_error = str(_exc)
             ingested_doc = load_sample_ingestion(
                 sample_picker.value, use_live_docling=False, options=_opts
@@ -154,7 +160,11 @@ def _(
                 use_live_docling=live_mode_ctl.value,
                 options=_opts,
             )
-        except (DoclingNotInstalledError, IngestionValidationError, RuntimeError) as _exc:
+        except (
+            DoclingNotInstalledError,
+            IngestionValidationError,
+            RuntimeError,
+        ) as _exc:
             ingest_error = str(_exc)
             ingested_doc = load_sample_ingestion(
                 sample_picker.value, use_live_docling=False, options=_opts
@@ -164,9 +174,15 @@ def _(
 
 @app.cell
 def _(ingested_doc, mo):
-    chunk_size_ctl = mo.ui.slider(200, 700, step=20, value=380, label="Max Chunk Size (chars):")
-    chunk_overlap_ctl = mo.ui.slider(0, 120, step=10, value=50, label="Overlap (chars):")
-    hybrid_tokens_ctl = mo.ui.slider(96, 512, step=32, value=320, label="HybridChunker Max Tokens:")
+    chunk_size_ctl = mo.ui.slider(
+        200, 700, step=20, value=380, label="Max Chunk Size (chars):"
+    )
+    chunk_overlap_ctl = mo.ui.slider(
+        0, 120, step=10, value=50, label="Overlap (chars):"
+    )
+    hybrid_tokens_ctl = mo.ui.slider(
+        96, 512, step=32, value=320, label="HybridChunker Max Tokens:"
+    )
     rag_strategy_ctl = mo.ui.dropdown(
         options=["Docling HybridChunker", "Markdown Section-Aware"],
         value="Docling HybridChunker",
@@ -256,11 +272,15 @@ def _(
     def _run_index(chunks):
         if not chunks or not _q:
             return [], "Enter a query to compare retrieval quality."
-        with DuckDBVectorStore(embedding_dim=embedder.dim, embed_fn=embedder.embed) as _st:
+        with DuckDBVectorStore(
+            embedding_dim=embedder.dim, embed_fn=embedder.embed
+        ) as _st:
             _st.index_chunks(chunks, replace=True)
             _s1 = HybridSearchEngine(_st).search(_q, top_k=8, alpha=0.45)
             _reranked = reranker.rerank(_q, _s1, top_k=3)
-        _ctx = [f"[Chunk #{c.chunk_id} | {c.section_title}]\n{c.text}" for c in _reranked]
+        _ctx = [
+            f"[Chunk #{c.chunk_id} | {c.section_title}]\n{c.text}" for c in _reranked
+        ]
         _sys, _usr = build_rag_prompt(_q, _ctx, cite_chunks=True)
         _ans = llm_client.generate(
             system_prompt=_sys,
@@ -291,7 +311,7 @@ def _(
                 f'<div style="background:#0f172a;border-left:4px solid {_borders[i % 4]};'
                 f'padding:9px 12px;margin-bottom:8px;border-radius:6px;color:#f1f5f9;font-size:12.5px;">'
                 f'<div style="font-weight:700;color:{_borders[i % 4]};margin-bottom:4px;">'
-                f'Chunk #{c.chunk_id} · {html.escape(c.section_title)} ({c.char_length} chars)</div>'
+                f"Chunk #{c.chunk_id} · {html.escape(c.section_title)} ({c.char_length} chars)</div>"
                 f'<pre style="margin:0;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;">'
                 f"{html.escape(c.text)}</pre></div>"
                 for i, c in enumerate(chunks)
@@ -312,14 +332,26 @@ def _(
         if docling_ok
         else f"🟡 **Offline Snapshot & Native Mode** *(run `{DOCLING_INSTALL_HINT}` for live PDF/DOCX)*"
     )
-    _ocr_badge = "🟢 RapidOCR Ready" if ocr_ok else f"⚪ OCR Off *(optional: `{OCR_INSTALL_HINT}`)*"
-    _llm_badge = "🟢 **Llama.app Connected**" if is_online else "🟡 **Offline Fallback Active**"
+    _ocr_badge = (
+        "🟢 RapidOCR Ready"
+        if ocr_ok
+        else f"⚪ OCR Off *(optional: `{OCR_INSTALL_HINT}`)*"
+    )
+    _llm_badge = (
+        "🟢 **Llama.app Connected**" if is_online else "🟡 **Offline Fallback Active**"
+    )
 
     _alerts = []
     if ingest_error:
-        _alerts.append(mo.callout(mo.md(f"**Ingestion notice:** {html.escape(ingest_error)}"), kind="warn"))
+        _alerts.append(
+            mo.callout(
+                mo.md(f"**Ingestion notice:** {html.escape(ingest_error)}"), kind="warn"
+            )
+        )
     for _w in ingested_doc.warnings:
-        _alerts.append(mo.callout(mo.md(f"**Warning:** {html.escape(_w)}"), kind="warn"))
+        _alerts.append(
+            mo.callout(mo.md(f"**Warning:** {html.escape(_w)}"), kind="warn")
+        )
 
     _diff_tabs = mo.ui.tabs(
         {
@@ -357,7 +389,9 @@ def _(
             f"✨ Docling HybridChunker ({len(_by_name['Docling HybridChunker'].chunks)})": _render_chunk_cards(
                 _by_name["Docling HybridChunker"].chunks
             ),
-            f"📑 Markdown Section-Aware ({len(_md_audit.chunks)})": _render_chunk_cards(_md_audit.chunks),
+            f"📑 Markdown Section-Aware ({len(_md_audit.chunks)})": _render_chunk_cards(
+                _md_audit.chunks
+            ),
             f"📏 Fixed-Character Window ({len(_by_name['Fixed-Character Window'].chunks)})": _render_chunk_cards(
                 _by_name["Fixed-Character Window"].chunks
             ),
@@ -377,7 +411,9 @@ def _(
             mo.stat(
                 value=ingested_doc.engine,
                 label="Active Ingestion Engine",
-                caption="Pre-computed offline snapshot" if ingested_doc.is_snapshot else f"{ingested_doc.latency_ms:.1f} ms live",
+                caption="Pre-computed offline snapshot"
+                if ingested_doc.is_snapshot
+                else f"{ingested_doc.latency_ms:.1f} ms live",
                 bordered=True,
             ),
             mo.stat(
@@ -413,8 +449,12 @@ def _(
                 **LLM Backend**: {_llm_badge} — _{html.escape(llm_status)}_
                 """
             ),
-            mo.hstack([sample_picker, model_dropdown, thinking_toggle], justify="start", gap=2),
-            mo.hstack([live_mode_ctl, table_structure_ctl, ocr_ctl], justify="start", gap=3),
+            mo.hstack(
+                [sample_picker, model_dropdown, thinking_toggle], justify="start", gap=2
+            ),
+            mo.hstack(
+                [live_mode_ctl, table_structure_ctl, ocr_ctl], justify="start", gap=3
+            ),
             upload_ctl,
             *_alerts,
             mo.md("---\n## 1. Naive Extraction vs. Layout-Aware Docling Parsing"),
@@ -427,8 +467,14 @@ def _(
             ),
             _kpis,
             _diff_tabs,
-            mo.md("---\n## 2. Structure-Aware Chunking Arena (Fixed vs. Markdown vs. HybridChunker)"),
-            mo.hstack([chunk_size_ctl, chunk_overlap_ctl, hybrid_tokens_ctl], justify="start", gap=2),
+            mo.md(
+                "---\n## 2. Structure-Aware Chunking Arena (Fixed vs. Markdown vs. HybridChunker)"
+            ),
+            mo.hstack(
+                [chunk_size_ctl, chunk_overlap_ctl, hybrid_tokens_ctl],
+                justify="start",
+                gap=2,
+            ),
             mo.Html(render_ingestion_audit_svg(ingested_doc, audits)),
             _chunk_tabs,
             mo.md("---\n## 3. Downstream RAG Proof: Naive Index vs. Docling Index"),
@@ -440,8 +486,12 @@ def _(
                     mo.callout(
                         mo.vstack(
                             [
-                                mo.md("**📄 Index A Answer (Naive Raw Extraction + Fixed Chunks)**"),
-                                mo.Html(f'<div style="white-space:pre-wrap;">{html.escape(_naive_ans)}</div>'),
+                                mo.md(
+                                    "**📄 Index A Answer (Naive Raw Extraction + Fixed Chunks)**"
+                                ),
+                                mo.Html(
+                                    f'<div style="white-space:pre-wrap;">{html.escape(_naive_ans)}</div>'
+                                ),
                             ]
                         ),
                         kind="warn",
@@ -449,8 +499,12 @@ def _(
                     mo.callout(
                         mo.vstack(
                             [
-                                mo.md(f"**✨ Index B Answer (Docling + {html.escape(rag_strategy_ctl.value)})**"),
-                                mo.Html(f'<div style="white-space:pre-wrap;">{html.escape(_docling_ans)}</div>'),
+                                mo.md(
+                                    f"**✨ Index B Answer (Docling + {html.escape(rag_strategy_ctl.value)})**"
+                                ),
+                                mo.Html(
+                                    f'<div style="white-space:pre-wrap;">{html.escape(_docling_ans)}</div>'
+                                ),
                             ]
                         ),
                         kind="success",

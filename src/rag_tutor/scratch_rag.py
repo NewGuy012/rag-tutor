@@ -18,10 +18,47 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 STOPWORDS: frozenset[str] = frozenset(
     {
-        "the", "a", "an", "is", "are", "was", "were", "in", "on", "at", "to",
-        "for", "of", "and", "or", "by", "with", "from", "that", "this", "it",
-        "as", "be", "can", "how", "what", "why", "which", "who", "when", "where",
-        "do", "does", "did", "many", "much", "should", "i", "my", "our", "use",
+        "the",
+        "a",
+        "an",
+        "is",
+        "are",
+        "was",
+        "were",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "of",
+        "and",
+        "or",
+        "by",
+        "with",
+        "from",
+        "that",
+        "this",
+        "it",
+        "as",
+        "be",
+        "can",
+        "how",
+        "what",
+        "why",
+        "which",
+        "who",
+        "when",
+        "where",
+        "do",
+        "does",
+        "did",
+        "many",
+        "much",
+        "should",
+        "i",
+        "my",
+        "our",
+        "use",
         "used",
     }
 )
@@ -112,7 +149,11 @@ def embed_texts_batch(
     embed_batch_fn: Callable[[Sequence[str]], list[list[float]]] | None = None,
 ) -> list[list[float]]:
     """Embed `texts` via batch embedder if available and verify output length."""
-    batch_fn = embed_batch_fn if embed_batch_fn is not None else resolve_batch_embedder(embed_fn)
+    batch_fn = (
+        embed_batch_fn
+        if embed_batch_fn is not None
+        else resolve_batch_embedder(embed_fn)
+    )
     vectors = batch_fn(texts) if batch_fn is not None else [embed_fn(t) for t in texts]
     if len(vectors) != len(texts):
         raise ValueError(

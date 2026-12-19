@@ -32,7 +32,12 @@ def _has_forbidden_sql(sql: str) -> bool:
             continue
         end = tokens[idx + 1][0] if idx + 1 < len(tokens) else len(sql)
         text = sql[pos:end].strip()
-        if kind == duckdb.token_type.identifier and len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        if (
+            kind == duckdb.token_type.identifier
+            and len(text) >= 2
+            and text[0] == '"'
+            and text[-1] == '"'
+        ):
             text = text[1:-1].replace('""', '"')
         cleaned.append((kind, text))
     for idx, (kind, text) in enumerate(cleaned):
@@ -40,7 +45,11 @@ def _has_forbidden_sql(sql: str) -> bool:
             continue
         if _FORBIDDEN_SQL_RE.match(text):
             return True
-        if text.lower() == "query" and idx + 1 < len(cleaned) and cleaned[idx + 1] == (duckdb.token_type.operator, "("):
+        if (
+            text.lower() == "query"
+            and idx + 1 < len(cleaned)
+            and cleaned[idx + 1] == (duckdb.token_type.operator, "(")
+        ):
             return True
     return False
 

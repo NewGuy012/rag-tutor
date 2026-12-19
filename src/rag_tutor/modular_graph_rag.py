@@ -29,25 +29,115 @@ _EXPLICIT_TRIPLE_RE = re.compile(
 )
 
 _CANONICAL_TRIPLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
-    ("DuckDB", "stores_vectors_as", "FLOAT[128] Arrays", ("duckdb", "float", "embedding", "table")),
-    ("DuckDB", "computes_similarity_via", "array_cosine_similarity", ("duckdb", "array_cosine_similarity")),
-    ("DuckDB", "supports_sparse_search", "Okapi BM25 (BM25-K1-1.2)", ("duckdb", "fts", "bm25", "bm25-k1-1.2")),
+    (
+        "DuckDB",
+        "stores_vectors_as",
+        "FLOAT[128] Arrays",
+        ("duckdb", "float", "embedding", "table"),
+    ),
+    (
+        "DuckDB",
+        "computes_similarity_via",
+        "array_cosine_similarity",
+        ("duckdb", "array_cosine_similarity"),
+    ),
+    (
+        "DuckDB",
+        "supports_sparse_search",
+        "Okapi BM25 (BM25-K1-1.2)",
+        ("duckdb", "fts", "bm25", "bm25-k1-1.2"),
+    ),
     ("DuckDB", "scales_ann_via", "HNSW (vss extension)", ("duckdb", "vss", "hnsw")),
-    ("ERR-VEC-768", "caused_by", "Embedding Dimension Mismatch", ("err-vec-768", "dimension", "mismatch")),
-    ("ERR-CHUNK-004", "caused_by", "Zero Vector Norm (<15 chars)", ("err-chunk-004", "zero", "norm")),
-    ("Hybrid Search", "combines", "Dense Vectors + Sparse BM25", ("hybrid", "bm25", "vector")),
-    ("RRF-K60", "merges_ranks_via", "Reciprocal Rank Fusion", ("rrf", "rrf-k60", "reciprocal")),
-    ("CONVEX-ALPHA-70", "blends_scores_via", "Min-Max Normalized Linear Sum", ("convex", "linear", "alpha")),
-    ("Cross-Encoder", "refines", "Top-50 Candidates -> Top-5", ("cross-encoder", "rerank", "top-50", "cohere")),
-    ("STAGE2-RERANK-15to3", "prevents", "Lost in the Middle", ("stage2-rerank-15to3", "lost", "middle")),
-    ("HyDE", "generates", "Hypothetical Answer Embedding", ("hyde", "hypothetical", "answer")),
-    ("Multi-Query", "rewrites_into", "3-4 Query Variations", ("multi-query", "variations", "expansion")),
-    ("GraphRAG", "traverses", "Knowledge Graph Triples", ("graphrag", "graph", "triples")),
-    ("Qdrant", "supports_natively", "Dense + Sparse SPLADE + RRF", ("qdrant", "splade", "rrf")),
-    ("Weaviate", "supports_natively", "HNSW + BM25F + Convex/RRF", ("weaviate", "bm25f", "relativescorefusion")),
-    ("Pinecone", "supports_natively", "Hybrid Indexes + Rerankers", ("pinecone", "hybrid", "rerankers")),
-    ("PROTO-RAG-101", "illustrates", "Ungrounded LLM Hallucination", ("proto-rag-101", "hallucination")),
-    ("Lewis et al. (2020)", "introduced", "Retrieval-Augmented Generation", ("lewis", "2020", "rag")),
+    (
+        "ERR-VEC-768",
+        "caused_by",
+        "Embedding Dimension Mismatch",
+        ("err-vec-768", "dimension", "mismatch"),
+    ),
+    (
+        "ERR-CHUNK-004",
+        "caused_by",
+        "Zero Vector Norm (<15 chars)",
+        ("err-chunk-004", "zero", "norm"),
+    ),
+    (
+        "Hybrid Search",
+        "combines",
+        "Dense Vectors + Sparse BM25",
+        ("hybrid", "bm25", "vector"),
+    ),
+    (
+        "RRF-K60",
+        "merges_ranks_via",
+        "Reciprocal Rank Fusion",
+        ("rrf", "rrf-k60", "reciprocal"),
+    ),
+    (
+        "CONVEX-ALPHA-70",
+        "blends_scores_via",
+        "Min-Max Normalized Linear Sum",
+        ("convex", "linear", "alpha"),
+    ),
+    (
+        "Cross-Encoder",
+        "refines",
+        "Top-50 Candidates -> Top-5",
+        ("cross-encoder", "rerank", "top-50", "cohere"),
+    ),
+    (
+        "STAGE2-RERANK-15to3",
+        "prevents",
+        "Lost in the Middle",
+        ("stage2-rerank-15to3", "lost", "middle"),
+    ),
+    (
+        "HyDE",
+        "generates",
+        "Hypothetical Answer Embedding",
+        ("hyde", "hypothetical", "answer"),
+    ),
+    (
+        "Multi-Query",
+        "rewrites_into",
+        "3-4 Query Variations",
+        ("multi-query", "variations", "expansion"),
+    ),
+    (
+        "GraphRAG",
+        "traverses",
+        "Knowledge Graph Triples",
+        ("graphrag", "graph", "triples"),
+    ),
+    (
+        "Qdrant",
+        "supports_natively",
+        "Dense + Sparse SPLADE + RRF",
+        ("qdrant", "splade", "rrf"),
+    ),
+    (
+        "Weaviate",
+        "supports_natively",
+        "HNSW + BM25F + Convex/RRF",
+        ("weaviate", "bm25f", "relativescorefusion"),
+    ),
+    (
+        "Pinecone",
+        "supports_natively",
+        "Hybrid Indexes + Rerankers",
+        ("pinecone", "hybrid", "rerankers"),
+    ),
+    (
+        "PROTO-RAG-101",
+        "illustrates",
+        "Ungrounded LLM Hallucination",
+        ("proto-rag-101", "hallucination"),
+    ),
+    (
+        "Lewis et al. (2020)",
+        "introduced",
+        "Retrieval-Augmented Generation",
+        ("lewis", "2020", "rag"),
+    ),
 )
 
 
@@ -448,7 +538,11 @@ class ModularRAGPipeline:
 
         if cfg.enable_dense_sparse:
             base_sources = [
-                *(["HyDE-Dense" if hyde_vec is not None else "Dense"] if alpha > 0.0 else []),
+                *(
+                    ["HyDE-Dense" if hyde_vec is not None else "Dense"]
+                    if alpha > 0.0
+                    else []
+                ),
                 *(["BM25"] if alpha < 1.0 else []),
                 *(["SQL-Filter"] if has_sql_filter else []),
                 *(["Multi-Query"] if is_multi else []),
@@ -477,7 +571,9 @@ class ModularRAGPipeline:
                         )
                     else:
                         existing = candidates_by_id[h.chunk_id]
-                        existing.vector_score = max(existing.vector_score, h.vector_score)
+                        existing.vector_score = max(
+                            existing.vector_score, h.vector_score
+                        )
                         existing.bm25_score = max(existing.bm25_score, h.bm25_score)
 
             if is_multi:

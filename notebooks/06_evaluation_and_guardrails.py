@@ -250,8 +250,7 @@ def _(
             mo.md(
                 f"**🧠 Neural Vector Search (`/v1/embeddings`, {active_embedder.dim}-D)**\n\n"
                 "| Rank | Chunk | Cosine Score | Source Section |\n"
-                "| :--- | :--- | :--- | :--- |\n"
-                + _fmt_rows(_neural_hits, ".4f")
+                "| :--- | :--- | :--- | :--- |\n" + _fmt_rows(_neural_hits, ".4f")
             ),
             kind="success",
         )
@@ -262,8 +261,7 @@ def _(
                 "To enable real neural vectors locally, run an embedding GGUF in `llama.cpp` and select **Neural** above:\n"
                 "`llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --port 9932`\n\n"
                 "| Rank | Chunk | BM25 Score | Source Section |\n"
-                "| :--- | :--- | :--- | :--- |\n"
-                + _fmt_rows(_bm25_hits, ".3f")
+                "| :--- | :--- | :--- | :--- |\n" + _fmt_rows(_bm25_hits, ".3f")
             ),
             kind="info",
         )
@@ -272,8 +270,7 @@ def _(
         mo.md(
             "**🔢 Local Hash Vector Search (`LocalEmbeddingEngine`, 128-D)**\n\n"
             "| Rank | Chunk | Cosine Score | Source Section |\n"
-            "| :--- | :--- | :--- | :--- |\n"
-            + _fmt_rows(_local_vec_hits, ".4f")
+            "| :--- | :--- | :--- | :--- |\n" + _fmt_rows(_local_vec_hits, ".4f")
         ),
         kind="neutral",
     )
@@ -370,9 +367,7 @@ def _(mo):
     eval_abstention_ctl = mo.ui.slider(
         0.0, 0.80, step=0.02, value=0.38, label="Abstention Cutoff:"
     )
-    live_triad_btn = mo.ui.run_button(
-        label="🚀 Run Live-LLM RAG Triad Eval (15 Cases)"
-    )
+    live_triad_btn = mo.ui.run_button(label="🚀 Run Live-LLM RAG Triad Eval (15 Cases)")
     use_llm_judge_ctl = mo.ui.switch(
         value=False, label="Use Local LLM as Triad Judge (when online)"
     )

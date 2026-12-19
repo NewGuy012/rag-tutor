@@ -1586,7 +1586,10 @@ def render_ingestion_audit_svg(
         elif audit.split_tables == 0:
             tbl_fill, tbl_txt = "#14532d", f"{audit.intact_tables}/{total_tbl} intact"
         else:
-            tbl_fill, tbl_txt = "#7f1d1d", f"{audit.intact_tables}/{total_tbl} ({audit.split_tables} split)"
+            tbl_fill, tbl_txt = (
+                "#7f1d1d",
+                f"{audit.intact_tables}/{total_tbl} ({audit.split_tables} split)",
+            )
         rows_svg.append(
             f"<g>"
             f'<text x="16" y="{y + 17}" fill="#f8fafc" font-size="11" font-weight="bold">{_esc(_trunc(audit.strategy_name, 26))}</text>'
