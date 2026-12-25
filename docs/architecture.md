@@ -50,12 +50,12 @@ flowchart TB
 | [`scratch_rag.py`](../src/rag_tutor/scratch_rag.py) | Pure-Python cosine search, prompt isolation, sanitization, and confidence scoring | `SimpleVectorDB`, `build_rag_prompt` |
 | [`llm_backend.py`](../src/rag_tutor/llm_backend.py) | Loopback OpenAI-compatible LLM/embedding client with offline fallbacks | `LlamaMacOSClient`, `LlamaEmbeddingEngine`, `LocalEmbeddingEngine` |
 | [`ingestor.py`](../src/rag_tutor/ingestor.py) | Stage-0 file ingestion (native parsers, Docling routing, offline snapshots) | `ingest_file`, `ingest_bytes`, `chunk_with_docling_hybrid` |
-| [`chunker.py`](../src/rag_tutor/chunker.py) | Fixed-window and fence-aware Markdown chunkers with metadata inference | `Chunk`, `chunk_fixed_character`, `chunk_markdown_sections` |
-| [`duckdb_store.py`](../src/rag_tutor/duckdb_store.py) | Embedded DuckDB `FLOAT[N]` cosine search, Okapi BM25, and SQL sandbox | `DuckDBVectorStore` |
-| [`hybrid_search.py`](../src/rag_tutor/hybrid_search.py) | Stage-1 dense + sparse fusion via RRF or Min-Max Convex Combination | `HybridSearchEngine` |
-| [`reranker.py`](../src/rag_tutor/reranker.py) | Stage-2 pair reranker and sentence-level claim grounding audit | `CrossEncoderReranker` |
+| [`chunker.py`](../src/rag_tutor/chunker.py) | Fixed-window, Markdown, Parent-Child, and Contextual chunkers with metadata inference | `Chunk`, `chunk_fixed_character`, `chunk_markdown_sections`, `build_parent_child_chunks`, `contextualize_chunks` |
+| [`duckdb_store.py`](../src/rag_tutor/duckdb_store.py) | Embedded DuckDB `FLOAT[N]` cosine search, in-process Python Okapi BM25, and SQL sandbox | `DuckDBVectorStore` |
+| [`hybrid_search.py`](../src/rag_tutor/hybrid_search.py) | Stage-1 dense + sparse fusion via Weighted RRF or Min-Max Convex Combination | `HybridSearchEngine` |
+| [`reranker.py`](../src/rag_tutor/reranker.py) | Deterministic lexical Cross-Encoder proxy and sentence-level claim grounding audit | `CrossEncoderReranker` |
 | [`agentic_rag.py`](../src/rag_tutor/agentic_rag.py) | Sub-query planner, BM25-boosted retry loop, and claim verification | `AgenticRAGPipeline` |
-| [`modular_graph_rag.py`](../src/rag_tutor/modular_graph_rag.py) | Composable HyDE/Multi-Query expansion, KG traversal, and fusion | `ModularRAGPipeline`, `KnowledgeGraphStore`, `QueryExpander` |
+| [`modular_graph_rag.py`](../src/rag_tutor/modular_graph_rag.py) | Composable HyDE/Multi-Query expansion, Local KG BFS & Global Community GraphRAG, Parent-Section expansion, and fusion | `ModularRAGPipeline`, `KnowledgeGraphStore`, `GraphCommunity`, `QueryExpander` |
 | [`evaluator.py`](../src/rag_tutor/evaluator.py) | 15-case IR benchmark, RAG Triad scoring, and abstention threshold sweeps | `evaluate_pipeline`, `sweep_abstention_thresholds` |
 | [`visualizations.py`](../src/rag_tutor/visualizations.py) | Pure-Python SVG charts (PCA, timelines, RRF, heatmaps, triads) & Mermaid builders | `render_*_svg`, `build_*_mermaid*` |
 
@@ -117,9 +117,9 @@ erDiagram
     RAG_CHUNKS ||--o{ KNOWLEDGE_TRIPLE : "grounds via source_chunk_id"
 ```
 
-- **Locked-down DuckDB**: Connects with external access, persistent secrets, and extension auto-loading disabled, then locks configuration.
-- **Dual-mode embeddings (`llm_backend.py`)**: `LlamaEmbeddingEngine` calls local `/v1/embeddings` (caching up to 4,096 vectors) and falls back to `LocalEmbeddingEngine`—a deterministic 128-D vector combining semantic concept clusters, signed MD5 token hashes, and character 3-grams.
-- **In-memory Knowledge Graph (`modular_graph_rag.py`)**: Links curated triples and chunk-extracted `(Subject, predicate, Object)` patterns, running 1–3 hop BFS (default 2) scoped to SQL-filtered chunks when `department` or `updated_year` filters are active.
+- **Locked-down DuckDB**: Connects with external access, persistent secrets, and extension auto-loading disabled, then locks configuration. Because extensions remain locked, Okapi BM25 runs in pure Python over rows fetched from DuckDB.
+- **Dual-mode embeddings (`llm_backend.py`)**: `LlamaEmbeddingEngine` calls local `/v1/embeddings` (default `:9932` in UI, caching up to 4,096 vectors) and falls back to `LocalEmbeddingEngine`—a deterministic 128-D vector combining semantic concept clusters, signed MD5 token hashes, and character 3-grams.
+- **In-memory Knowledge Graph (`modular_graph_rag.py`)**: Links curated triples and chunk-extracted `(Subject, predicate, Object)` patterns, supporting both **Local 1–3 hop BFS** (default 2) and **Global Community Summaries** (`detect_communities()` / `search_global()`, hub-seeded multi-source BFS partitioning)—both scoped to SQL-filtered chunks when `department` or `updated_year` filters are active.
 
 ---
 
@@ -132,12 +132,13 @@ Two orchestration pipelines build on `HybridSearchEngine` and `CrossEncoderReran
 ```mermaid
 flowchart LR
     Q["User Query"] --> Exp["Query Expansion\n(None, Multi-Query, or HyDE)"]
-    Exp --> Search["Vector + BM25 Search\n(+ Opt. SQL Filters)"]
-    Q --> KG["Knowledge Graph\n(1–2 Hop BFS)"]
-    Search --> Fuse["Score Fusion\n(RRF or Convex)"]
+    Exp --> Search["Vector + Python BM25\n(+ Opt. SQL Filters)"]
+    Q --> KG["GraphRAG\n(Local BFS or Global Communities)"]
+    Search --> Fuse["Score Fusion\n(Weighted RRF or Convex)"]
     KG --> Fuse
-    Fuse --> Rerank["Optional Cross-Encoder\nReranker"]
-    Rerank --> Gate{"Confidence >=\nThreshold?"}
+    Fuse --> Rerank["Optional Stage-2\nLexical Reranker Proxy"]
+    Rerank --> Parent["Opt. Parent-Section\nExpansion"]
+    Parent --> Gate{"Confidence >=\nThreshold?"}
     Gate -- "No" --> Abstain["Abstain Cleanly"]
     Gate -- "Yes" --> LLM["Augmented Prompt +\nLocal llama.cpp / Fallback"]
 ```
@@ -172,8 +173,8 @@ sequenceDiagram
     end
 ```
 
-- **Score Fusion (`hybrid_search.py`)**: Combines vector cosine similarity and Okapi BM25 via rank-based **RRF** (`k=60` default) or Min-Max normalized **Convex Combination** weighted by `alpha`.
-- **Reranking (`reranker.py`)**: `CrossEncoderReranker` scores query-chunk pairs using keyword coverage, peak sentence focus, phrase bigrams, and numeric/code intent, then audits answer claims against retrieved chunks.
+- **Score Fusion (`hybrid_search.py`)**: Combines vector cosine similarity and in-process Python Okapi BM25 via rank-based **Weighted RRF** (`k=60` default) or Min-Max normalized **Convex Combination** weighted by `alpha`.
+- **Reranking (`reranker.py`)**: `CrossEncoderReranker` is a **deterministic lexical proxy** simulating query-chunk pair reranking using keyword coverage, peak sentence focus, phrase bigrams, and numeric/code intent, then audits answer claims against retrieved chunks. (Production systems swap in a neural reranker such as `bge-reranker-v2-m3` or `Qwen3-Reranker` via `llama-server --reranking`.)
 
 ---
 
@@ -200,6 +201,6 @@ sequenceDiagram
 | [`02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py) | Fixed vs. Markdown chunking, DuckDB vectors & SQL | `chunker`, `duckdb_store`, `visualizations`, `sample_docs/` |
 | [`03_advanced_rag.py`](../notebooks/03_advanced_rag.py) | Hybrid BM25 + RRF, Cross-Encoder, Agentic multi-hop | `hybrid_search`, `reranker`, `agentic_rag`, `visualizations` |
 | [`04_final_project_studio.py`](../notebooks/04_final_project_studio.py) | Interactive A/B arena, live uploads, neural embeddings | `ingestor`, `scratch_rag`, `modular_graph_rag`, `agentic_rag` |
-| [`05_advanced_modular_graph_rag.py`](../notebooks/05_advanced_modular_graph_rag.py) | HyDE/Multi-Query, Knowledge Graph, RRF vs. Convex | `modular_graph_rag`, `hybrid_search`, `duckdb_store` |
+| [`05_advanced_modular_graph_rag.py`](../notebooks/05_advanced_modular_graph_rag.py) | Local/Global GraphRAG, RRF vs. Convex, Contextual & Parent-Child, HyDE/Multi-Query | `modular_graph_rag`, `chunker`, `hybrid_search`, `duckdb_store` |
 | [`06_evaluation_and_guardrails.py`](../notebooks/06_evaluation_and_guardrails.py) | 15-case leaderboard, RAG Triad, abstention sweeps | `evaluator`, `llm_backend`, `duckdb_store`, `visualizations` |
 | [`07_document_ingestion.py`](../notebooks/07_document_ingestion.py) | Naive vs. Docling parsing, `HybridChunker`, DuckDB proof | `ingestor`, `chunker`, `duckdb_store`, `sample_ingest/` |

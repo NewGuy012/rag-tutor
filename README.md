@@ -23,7 +23,7 @@
 
 **RAG Tutor** is a hands-on, local-first curriculum for learning **Retrieval-Augmented Generation (RAG)**—starting from a 50-line pure-Python prototype ([inspired by Xuan-Son Nguyen's guide](https://huggingface.co/blog/ngxson/make-your-own-rag)) and progressing to a modular, production-style studio.
 
-- **First principles to production:** Build intuition for vectors and cosine similarity, then move through DuckDB (`FLOAT[N]` + Okapi BM25), Hybrid Search (RRF & Convex fusion), Cross-Encoder reranking, GraphRAG, and Agentic verification.
+- **First principles to production:** Build intuition for vectors and cosine similarity, then move through DuckDB (`FLOAT[N]` cosine + in-process Python Okapi BM25), Hybrid Search (RRF & Convex fusion), a deterministic lexical reranker proxy, Local/Global GraphRAG, Contextual/Parent-Child retrieval, and Agentic verification.
 - **Evaluation & guardrails:** Benchmark pipelines across a 15-case suite (**Recall@K**, **MRR**, **nDCG@K**, **The RAG Triad**) and calibrate abstention thresholds on out-of-corpus traps.
 - **Real-world ingestion:** Convert PDFs, DOCX, and HTML into clean chunks with optional local [`docling-slim`](https://github.com/docling-project/docling) and `HybridChunker` (offline snapshots included).
 - **Local-first & inspectable:** Powered by DuckDB, Marimo, and local `llama.cpp`—every score, rank shift, SQL query, and prompt trace is visible in the UI.
@@ -48,7 +48,12 @@ uv run marimo edit notebooks/01_rag_fundamentals.py
   ```
 - **Neural embeddings (`:9932`, optional):** Serve `/v1/embeddings` *(select **Neural** in Notebooks 04 & 06; otherwise offline 128-D hash embeddings are used)*:
   ```bash
-  llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --host 127.0.0.1 --port 9932
+  llama-server -hf ggml-org/Qwen3-Embedding-0.6B-GGUF --embedding --host 127.0.0.1 --port 9932
+  # (Or: ggml-org/Nomic-Embed-Text-v1.5-GGUF)
+  ```
+- **Neural reranker (`:9933`, optional reference):** Host a GGUF cross-encoder via `llama.cpp`'s `POST /v1/rerank` endpoint *(the notebooks ship with an offline deterministic lexical reranker proxy)*:
+  ```bash
+  llama-server -m ./bge-reranker-v2-m3-q8_0.gguf --reranking --host 127.0.0.1 --port 9933
   ```
 - **Live Docling ingestion (PDF/DOCX):** `uv run --extra ingest marimo edit notebooks/07_document_ingestion.py` *(add `--extra ingest-ocr` for scanned PDFs)*
 - **App mode & tests:** `uv run marimo run notebooks/04_final_project_studio.py` · `uv run python -m unittest discover -s tests -v`
@@ -84,7 +89,7 @@ flowchart LR
 | **[`02_chunking_and_duckdb.py`](notebooks/02_chunking_and_duckdb.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/02_chunking_and_duckdb.py) | Chunk boundaries & overlap minimap, DuckDB `FLOAT[128]` indexing, and read-only SQL playground |
 | **[`03_advanced_rag.py`](notebooks/03_advanced_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/03_advanced_rag.py) | Hybrid search (BM25 + RRF), Cross-Encoder reranking, and Agentic multi-hop verification |
 | **[`04_final_project_studio.py`](notebooks/04_final_project_studio.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/04_final_project_studio.py) | Capstone A/B Arena: upload PDF/DOCX/HTML or edit Markdown, toggle stages, and compare Basic vs. Production |
-| **[`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/05_advanced_modular_graph_rag.py) | Dense + Sparse + Knowledge Graph + SQL filters, RRF vs. Convex fusion, HyDE, and Multi-Query |
+| **[`05_advanced_modular_graph_rag.py`](notebooks/05_advanced_modular_graph_rag.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/05_advanced_modular_graph_rag.py) | Dense + Sparse + Local/Global GraphRAG + SQL filters, RRF vs. Convex, Contextual/Parent-Child/Late Chunking, HyDE & Multi-Query |
 | **[`06_evaluation_and_guardrails.py`](notebooks/06_evaluation_and_guardrails.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/06_evaluation_and_guardrails.py) | Hash vs. `/v1/embeddings`, abstention threshold sweeps, Recall/MRR/nDCG leaderboard, and RAG Triad |
 | **[`07_document_ingestion.py`](notebooks/07_document_ingestion.py)** | [![Open in molab](https://marimo.io/molab-shield.svg)](https://molab.marimo.io/github/NewGuy012/rag-tutor/blob/master/notebooks/07_document_ingestion.py) | Naive vs. Docling (Layout + TableFormer), Fixed vs. Markdown vs. `HybridChunker`, and DuckDB RAG proof |
 

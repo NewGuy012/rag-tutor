@@ -18,9 +18,11 @@ A friendly, step-by-step reference manual for **Retrieval-Augmented Generation (
 8. [Evaluating Your RAG System (The RAG Triad & Abstention Guardrails)](#8-evaluating-your-rag-system-the-rag-triad--abstention-guardrails)
 9. [Advanced Graph, Hybrid & Modular RAG Architectures](#9-advanced-graph-hybrid--modular-rag-architectures)
    - [9.1 Stage 1: Parallel Retrieval Techniques](#91-stage-1-parallel-retrieval-techniques)
-   - [9.2 Stage 2: Score Fusion Techniques (RRF vs. Convex Combination)](#92-stage-2-score-fusion-techniques-rrf-vs-convex-combination)
+   - [9.2 Stage 2: Score Fusion Techniques (RRF vs. Convex Combination vs. DBSF)](#92-stage-2-score-fusion-techniques-rrf-vs-convex-combination-vs-dbsf)
    - [9.3 Stage 3: Pre- & Post-Retrieval Refinement (Query Expansion & Reranking)](#93-stage-3-pre--post-retrieval-refinement-query-expansion--reranking)
-   - [9.4 Hybrid Vector Database Ecosystem & Weight Tuning](#94-hybrid-vector-database-ecosystem--weight-tuning)
+   - [9.4 Contextual Retrieval, Parent-Child ("Small-to-Big") & Late Chunking](#94-contextual-retrieval-parent-child-small-to-big--late-chunking)
+   - [9.5 The GraphRAG Spectrum: Local KG vs. Community GraphRAG vs. LightRAG & HippoRAG](#95-the-graphrag-spectrum-local-kg-vs-community-graphrag-vs-lightrag--hipporag)
+   - [9.6 Hybrid Vector Database Ecosystem & Weight Tuning](#96-hybrid-vector-database-ecosystem--weight-tuning)
 10. [Stage-0 Document Ingestion & Layout-Aware Parsing with Docling](#10-stage-0-document-ingestion--layout-aware-parsing-with-docling)
 11. [Further Reading & References](#11-further-reading--references)
 
@@ -155,6 +157,8 @@ $$\text{cosine\_similarity}(A, B) = \frac{A \cdot B}{\|A\| \cdot \|B\|} = \frac{
 
 Because we divide by the vector lengths $\|A\|$ and $\|B\|$, a 1-sentence summary and a 4-sentence paragraph about the same topic still point in nearly the same direction!
 
+> **Production Nuance (Unit-Normalized Vectors)**: Most modern neural embedding models—and RAG Tutor's own embedders—output **L2 unit-normalized vectors** ($\|A\| = \|B\| = 1$). On unit vectors, Cosine Similarity equals the Dot Product ($A \cdot B$) and produces the exact same top-$K$ ranking as Euclidean distance ($\|A - B\|^2 = 2 - 2 A \cdot B$).
+
 ---
 
 ## 4. Document Chunking Strategies & Rules of Thumb
@@ -175,7 +179,7 @@ Chunk #2:                                              [================ Chunk #
 | **Fixed-Character Window + Overlap** | Slices every $N$ characters with $M$ characters of sliding overlap | Unstructured plain text, transcripts | Can cut tables or code blocks in half |
 | **Markdown / Section-Aware** | Splits on `#`, `##`, `###` headings (ignoring `#` inside code fences) first; subdivides long sections with overlap | Technical docs, wikis, runbooks | Requires structured headings |
 
-> **Beginner Rule of Thumb**: Start with **Markdown Section-Aware chunking**, a max chunk size of **300–500 characters (or ~150–300 tokens)**, and a **15%–20% sliding overlap** so context across boundaries is preserved.
+> **Beginner Rule of Thumb**: Start with **Markdown Section-Aware chunking**, a max chunk size of **300–500 characters (~75–125 tokens)** for tight educational demos (or **~256–512 tokens / ~1,000–2,000 characters**, or Parent-Child small-to-big windows, for production docs), and a **15%–20% sliding overlap** so context across boundaries is preserved.
 
 ---
 
@@ -208,7 +212,7 @@ ORDER BY vector_score DESC
 LIMIT 5;
 ```
 
-*(Explore this interactively in [`notebooks/02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py). [`DuckDBVectorStore`](../src/rag_tutor/duckdb_store.py) locks DuckDB security flags at `connect()` time—disabling extension auto-install/autoload, community extensions, persistent secrets, and external access—runs `index_chunks` atomically in a transaction, and uses DuckDB's `extract_statements` and `tokenize` parser to enforce single read-only `SELECT` queries.)*
+*(Explore this interactively in [`notebooks/02_chunking_and_duckdb.py`](../notebooks/02_chunking_and_duckdb.py). [`DuckDBVectorStore`](../src/rag_tutor/duckdb_store.py) locks DuckDB security flags at `connect()` time—disabling extension auto-install/autoload, community extensions, persistent secrets, and external access—runs `index_chunks` atomically in a transaction, and uses DuckDB's `extract_statements` and `tokenize` parser to enforce single read-only `SELECT` queries. Because extensions stay locked, Okapi BM25 runs in pure Python over DuckDB rows; standalone DuckDB can load the `fts` extension (`PRAGMA create_fts_index(...)` + `match_bm25`). For large disk-backed HNSW indexes via `vss`, set `hnsw_enable_experimental_persistence = true` and treat persistent HNSW indexes as rebuildable caches since WAL recovery for custom indexes is still incomplete.)*
 
 ---
 
@@ -230,7 +234,7 @@ flowchart TD
 
 ### 6.1 Hybrid Search (BM25 + Vector + Reciprocal Rank Fusion)
 - **The Problem**: Vector embeddings are great at conceptual synonyms (*"EV kinetic energy recovery"* $\leftrightarrow$ *"regenerative braking recovers 70% of kinetic energy"*), but terrible at exact error codes, SKUs, or function names (like `ERR-VEC-768` or `INC-APOLLO-99`).
-- **The Solution**: Run **Okapi BM25** (exact keyword frequency + inverse document frequency) alongside **Vector Cosine Similarity**, then merge their ranked lists using **Reciprocal Rank Fusion (RRF)**:
+- **The Solution**: Run **Okapi BM25** (exact keyword frequency + inverse document frequency) alongside **Vector Cosine Similarity**, then merge their ranked lists using **Weighted Reciprocal Rank Fusion (RRF)** (extending canonical Cormack et al. 2009 unweighted RRF $\sum \frac{1}{k + \text{rank}_i}$ with weights $\alpha$ and $1 - \alpha$):
 
 $$\text{RRF\_Score}(d) = \frac{\alpha}{k + \text{rank}_{\text{vector}}(d)} + \frac{1 - \alpha}{k + \text{rank}_{\text{bm25}}(d)}$$
 
@@ -246,10 +250,10 @@ flowchart LR
 ```
 
 ### 6.2 Cross-Encoder Reranking
-- **The Problem**: Standard embedding models are **Bi-Encoders**—they compress the query and document chunk into separate vectors independently. Noisy "distractor" chunks that share general topic words often rank high without actually answering the question. Stuffing 20–50 noisy chunks into the prompt triggers the **"Lost in the Middle"** effect, degrading LLM accuracy and increasing latency.
-- **The Solution (Two-Stage Retrieval `STAGE2-RERANK-15to3`)**:
+- **The Problem**: Standard embedding models are **Bi-Encoders**—they compress the query and document chunk into separate vectors independently. Noisy "distractor" chunks that share general topic words often rank high without actually answering the question. Stuffing 20–50 noisy chunks into the prompt triggers the **"Lost in the Middle"** effect (Liu et al., 2023) and **"Context Rot"** in modern long-context models, eroding answer reliability and increasing prefill cost/latency.
+- **The Solution (Two-Stage Retrieval, curriculum code `STAGE2-RERANK-15to3`)**:
   1. **Stage 1 (Fast Recall)**: Retrieve the top 15–25 candidates in milliseconds using Hybrid Search.
-  2. **Stage 2 (High-Precision Rerank)**: Pass each `(query, chunk)` pair together through a **Cross-Encoder Reranker** that evaluates token-to-token cross-attention and phrase proximity, keeping only the top 3–5 passages for the LLM prompt.
+  2. **Stage 2 (High-Precision Rerank)**: Pass each `(query, chunk)` pair together through a **Cross-Encoder Reranker** (e.g., `BAAI/bge-reranker-v2-m3`, `Qwen3-Reranker`, `Jina Reranker v3`, or `llama-server --reranking`) that evaluates token-to-token cross-attention and phrase proximity, keeping only the top 3–5 passages for the LLM prompt. *(Note: RAG Tutor's offline `CrossEncoderReranker` is a deterministic lexical proxy simulating this step with zero model downloads.)*
 
 ```mermaid
 flowchart LR
@@ -298,8 +302,16 @@ sequenceDiagram
   `LlamaMacOSClient` restricts URLs and API paths to validated loopback hosts without redirects, traversal, or proxy env overrides; `sanitize_prompt_tags` neutralizes embedded `<context>` and `<answer>` tags in both `build_rag_prompt` and the LLM Triad judge to mitigate indirect prompt injection; `LlamaEmbeddingEngine` avoids caching transient fallback vectors; and `ModularRAGPipeline` applies SQL metadata filters to Knowledge Graph triples as well as vector/BM25 chunks.
 - **Zero-Friction Offline Fallback**:
   If `Llama.app` is closed or loading weights, `RAG Tutor` automatically falls back to a built-in deterministic context synthesizer so every slider, SQL query, hybrid fusion, and reranking step in the Marimo notebooks continues working without interruption.
-- **Optional Neural `/v1/embeddings` Engine**:
+- **Optional Neural `/v1/embeddings` Engine (`:9932`)**:
   `LlamaEmbeddingEngine` probes `POST /v1/embeddings` on validated loopback servers, caches vectors in memory, dynamically adjusts `DuckDBVectorStore(embedding_dim=...)`, and seamlessly falls back to `LocalEmbeddingEngine` (`128-D`) when `/v1/embeddings` is unavailable.
+  ```bash
+  llama-server -hf ggml-org/Qwen3-Embedding-0.6B-GGUF --embedding --host 127.0.0.1 --port 9932
+  ```
+- **Optional Local Reranker Server (`:9933`, Reference)**:
+  `llama.cpp` also supports cross-encoder GGUFs via `POST /v1/rerank` (while this curriculum uses a deterministic offline lexical proxy):
+  ```bash
+  llama-server -m ./bge-reranker-v2-m3-q8_0.gguf --reranking --host 127.0.0.1 --port 9933
+  ```
 
 ---
 
@@ -355,8 +367,8 @@ flowchart LR
 
 At search time, a Hybrid / Modular RAG pipeline queries multiple specialized engines simultaneously so one engine covers another's blind spots:
 
-- **Dense + Sparse Search**: The most common production pairing. **Dense retrieval** uses neural embeddings (such as OpenAI `text-embedding-3` or `BAAI/bge`) to match semantic meaning, paraphrases, and synonyms. **Sparse retrieval** uses inverted-index keyword algorithms such as **Okapi BM25** or learned sparse models like **SPLADE** to match exact error codes, acronyms, part numbers, and serial numbers.
-- **Vector + Knowledge Graph Search (`GraphRAG`)**: Pairs unstructured passage similarity with **Knowledge Graph** traversal. While the vector engine pulls descriptive chunks, the graph engine walks typed `(subject, predicate, object)` relationships across 1 to 2 hops from matched query entities to retrieve structured multi-document facts (implemented in `KnowledgeGraphStore`).
+- **Dense + Sparse Search**: The most common production pairing. **Dense retrieval** uses neural embeddings (such as `Qwen3-Embedding`, `BGE-M3`, `Nomic-Embed-v2`, or OpenAI `text-embedding-3`) to match semantic meaning, paraphrases, and synonyms. **Sparse retrieval** uses inverted-index keyword algorithms such as **Okapi BM25** or learned sparse models like **SPLADE** to match exact error codes, acronyms, part numbers, and serial numbers.
+- **Vector + Knowledge Graph Search (`Local KG-RAG` & `Global GraphRAG`)**: Pairs unstructured passage similarity with **Knowledge Graph** traversal. In **Local mode**, the graph engine walks typed `(subject, predicate, object)` relationships across 1 to 2 hops from matched query entities; in **Global mode**, it clusters entities into hub-seeded thematic communities and scores their grounded summaries for corpus-wide questions (see Section 9.5).
 - **Vector + SQL / Metadata Filtering**: Uses structured database predicates (such as `department`, `author`, `updated_year`, or access tier) to narrow the candidate pool before or alongside vector similarity search:
 
 ```sql
@@ -369,40 +381,70 @@ ORDER BY vector_score DESC
 LIMIT 5;
 ```
 
-### 9.2 Stage 2: Score Fusion Techniques (RRF vs. Convex Combination)
+### 9.2 Stage 2: Score Fusion Techniques (RRF vs. Convex Combination vs. DBSF)
 
 Because lexical BM25 scores (unbounded positive floats like `4.85`), dense cosine scores (`[-1.0, 1.0]`), and graph hop weights live on incompatible mathematical scales, candidate lists must be fused carefully:
 
-- **Reciprocal Rank Fusion (`RRF-K60`)**: The scale-invariant industry default. Instead of comparing raw similarity values, RRF blends each chunk's rank position across retrievers (`1 / (k + rank)`), pushing documents that rank strongly in both lists to the top without requiring score calibration.
-- **Weighted Linear Combination (Convex Combination)**: Normalizes each engine's scores onto a shared `[0.0, 1.0]` interval (e.g., via Min-Max scaling) and takes a weighted sum controlled by $\alpha \in [0, 1]$:
+- **Reciprocal Rank Fusion (`RRF-K60`)**: The scale-invariant industry default. Canonical Cormack et al. (2009) RRF is unweighted ($\sum \frac{1}{k + \text{rank}_i}$), while **Weighted RRF** adds per-retriever weights $\alpha$ and $1 - \alpha$. Documents ranking strongly in both lists rise without requiring score calibration.
+- **Weighted Linear Combination (Convex Combination)**: Normalizes each engine's scores onto a shared `[0.0, 1.0]` interval via **Min-Max normalization** and takes a weighted sum controlled by $\alpha \in [0, 1]$:
 
 $$\text{Convex\_Score}(d) = \alpha \cdot \hat{S}_{\text{vector}}(d) + (1 - \alpha) \cdot \hat{S}_{\text{bm25}}(d)$$
 
 For example, $\alpha = 0.7$ computes **70% Vector Score + 30% Keyword Score**.
+- **Distribution-Based Score Fusion (`DBSF`)**: Uses mean and standard deviation to map $\mu \pm 3\sigma$ onto `[0.0, 1.0]` (clipping extremes), resisting single-query outliers better than raw Min-Max while preserving score gaps. *(Note: Plain **Z-score standardization**, $\frac{s - \mu}{\sigma}$, yields unbounded zero-mean unit-variance scores—not `[0, 1]`.)*
 
 | Fusion Method | How It Blends | Strengths | Trade-offs |
 | :--- | :--- | :--- | :--- |
-| **Reciprocal Rank Fusion (`RRF`)** | Sums $\frac{\alpha}{k + r_{\text{vec}}} + \frac{1-\alpha}{k + r_{\text{bm25}}}$ | Immune to raw score outliers; zero calibration needed | Discards score magnitude gaps between Rank #1 and Rank #2 |
-| **Convex Combination** | Min-Max / Z-score normalize to `[0, 1]`, then linear blend | Preserves sharp confidence spikes (e.g., exact ID match) | Sensitive to score normalization anomalies across queries |
+| **Reciprocal Rank Fusion (`RRF`)** | Sums $\frac{\alpha}{k + r_{\text{vec}}} + \frac{1-\alpha}{k + r_{\text{bm25}}}$ *(canonical: unweighted)* | Immune to raw score outliers; zero calibration needed | Discards score magnitude gaps between Rank #1 and Rank #2 |
+| **Convex Combination (Min-Max)** | Min-Max normalize to `[0, 1]`, then linear blend | Preserves sharp confidence spikes (e.g., exact ID match) | Sensitive to extreme outlier scores across queries |
+| **DBSF ($\mu \pm 3\sigma$)** | Maps $[\mu - 3\sigma, \mu + 3\sigma]$ onto `[0, 1]`, then blends | Preserves score gaps while clipping extreme outliers | Assumes scores cluster reasonably around $\mu$ |
 
 ### 9.3 Stage 3: Pre- & Post-Retrieval Refinement (Query Expansion & Reranking)
 
 - **Query Expansion (`Multi-Query` & `HyDE`)**:
   - **Multi-Query Expansion**: Before searching, an LLM rewrites an ambiguous prompt into 3–4 complementary search variations covering different technical phrasings and merges the resulting candidate pools.
   - **HyDE (Hypothetical Document Embeddings)**: Generates a plausible hypothetical answer passage first and embeds that passage instead of the raw question, bridging the vocabulary gap between short questions and longer answer paragraphs.
-- **Cross-Encoder Reranking (`Top-50 -> Top-5`)**: Once parallel retrieval and score fusion surface a broad candidate pool (top 15–50 chunks), a specialized reranking model (such as **Cohere Rerank**, `BAAI/bge-reranker`, or `ms-marco-MiniLM-L-6-v2`) evaluates every `(query, chunk)` pair with full cross-attention, discarding false positives and keeping only the top 3–5 passages for the LLM prompt.
+- **Cross-Encoder Reranking (`Top-50 -> Top-5`)**: Once parallel retrieval and score fusion surface a broad candidate pool (top 15–50 chunks), a specialized reranking model (such as `BAAI/bge-reranker-v2-m3`, `Qwen3-Reranker`, `Jina Reranker v3`, `mxbai-rerank-v2`, or **Cohere Rerank 3.5+**) evaluates every `(query, chunk)` pair with full cross-attention (or listwise attention), discarding false positives and keeping only the top 3–5 passages for the LLM prompt.
 
-### 9.4 Hybrid Vector Database Ecosystem & Weight Tuning
+### 9.4 Contextual Retrieval, Parent-Child ("Small-to-Big") & Late Chunking
 
-When graduating from embedded **DuckDB** to distributed production infrastructure, several vector databases support hybrid search and metadata filtering natively:
+Standard chunking embeds passages in isolation, dropping document titles, headings, and pronoun antecedents. Three modern techniques close that gap:
+
+```mermaid
+flowchart LR
+    Doc["Full Document"] --> C1["Contextual Retrieval\n(Prepend Doc/Section Prefix -> Embed + BM25)"]
+    Doc --> C2["Parent-Child Small-to-Big\n(Index Small Child -> Synthesize Full Parent)"]
+    Doc --> C3["Late Chunking\n(Full-Doc Transformer Pass -> Pool Per Chunk)"]
+```
+
+| Technique | How It Preserves Context | Indexing Cost | Best For |
+| :--- | :--- | :--- | :--- |
+| **Contextual Retrieval** (Anthropic, 2024) | Prepends a short doc/section context header to each chunk *before* dense + BM25 indexing | Medium (LLM prefix once) or Low (deterministic metadata) | Orphan metrics, dates, policy snippets |
+| **Parent-Child ("Small-to-Big")** | Matches small child windows (~180–250 chars) for high precision, then sends the full parent section to the LLM | Low (zero LLM calls) | Long technical specs & runbooks |
+| **Late Chunking** (Günther et al., 2024) | Encodes full long document first via transformer self-attention, then pools token vectors into chunks | Low–Medium (single long-context encode) | Pronoun-heavy prose & cross-paragraph references |
+
+### 9.5 The GraphRAG Spectrum: Local KG vs. Community GraphRAG vs. LightRAG & HippoRAG
+
+| Architecture | Query Strength | Indexing Cost | Retrieval Mechanism |
+| :--- | :--- | :--- | :--- |
+| **Local Triple KG-RAG** *(this app, Local)* | Targeted multi-hop entity facts | Low | 1–2 hop BFS over grounded `(s, p, o)` triples |
+| **Microsoft GraphRAG** (Edge et al., 2024) | Corpus-wide *global sensemaking* | High (LLM summaries) | Hierarchical Leiden communities + map-reduce summaries |
+| **LightRAG** (Guo et al., 2024) | Local + global thematic balance | Low–Medium | Dual-level entity + theme keys, incremental updates |
+| **HippoRAG** (Gutiérrez et al., 2024) | Cheap multi-hop associative recall | Low–Medium | Personalized PageRank (PPR) over open-IE KG |
+
+### 9.6 Hybrid Vector Database Ecosystem & Weight Tuning
+
+When graduating from embedded **DuckDB** to production infrastructure, several databases support hybrid search and metadata filtering natively:
 
 | Database | Native Hybrid Engines | Built-In Fusion | Filtering & Reranking |
 | :--- | :--- | :--- | :--- |
-| **DuckDB (Embedded)** | `FLOAT[N]` Cosine + `fts` BM25 + SQL | Custom SQL / Python (`RRF` or `Convex`) | Full SQL `WHERE` joins + Python Cross-Encoder |
-| **Qdrant** | Named Dense + Sparse (`SPLADE` / BM25) vectors | Native `RRF` (`Prefetch` API) | HNSW payload filtering + custom rerank step |
-| **Weaviate** | Dense HNSW + Inverted BM25F | `rankedFusion` (`RRF`) & `relativeScoreFusion` (`Convex`) | GraphQL metadata filters + reranker modules |
-| **Pinecone** | Hybrid Dense-Sparse Indexes | Client / server alpha weighting | Metadata filter dicts + Pinecone Inference rerankers |
-| **Elasticsearch / OpenSearch** | Dense `knn` + Lucene BM25 | Native `rrf` & `linear` retrievers | Inverted filter cache + Learning-to-Rank / rerank |
+| **DuckDB** *(this app)* | `FLOAT[N]` cosine + Python BM25 *(standalone: `fts`, experimental `vss` persistence)* | Custom SQL / Python (`RRF` or `Convex`) | Full SQL `WHERE` joins + Python reranker |
+| **Qdrant** | Named Dense + Sparse (`SPLADE` / `BM25`) + multi-vector late interaction | Native `RRF` & **`DBSF`** (`Prefetch` API) | HNSW payload filtering + custom/multi-stage rerank |
+| **Weaviate** *(v4 gRPC)* | Dense HNSW + Inverted BM25F | `rankedFusion` (`RRF`) & `relativeScoreFusion` | Filterable HNSW + reranker modules |
+| **Pinecone** | Serverless + dedicated sparse + integrated inference | Alpha-weighted / managed merge | Metadata filters + managed Pinecone Inference rerankers |
+| **Elasticsearch / OpenSearch** | Dense `knn` + Lucene BM25 | Native `rrf` & `linear` search pipelines | Inverted filter cache + Learning-to-Rank / rerank |
+| **PostgreSQL (`pgvector` + `pg_search`)** | HNSW vectors + Tantivy BM25 | SQL `RRF` / CTEs | Full relational ACLs & ACID transactions |
+| **LanceDB** | Columnar vectors + FTS | Native RRF / linear reranking | Embedded lakehouse & multimodal datasets |
 
 > **Weight-Tuning Rule of Thumb**: Use $\alpha \in [0.25, 0.40]$ when queries frequently cite exact identifiers, codes, or SKUs; $\alpha \in [0.50, 0.70]$ for balanced technical documentation; and $\alpha \in [0.75, 0.90]$ for broad paraphrased conceptual queries—always pairing broad Stage-1 recall (`Top 25–50`) with a Stage-2 Cross-Encoder reranker (`Top 3–5`).
 
@@ -445,3 +487,11 @@ flowchart LR
 4. **Gautam Vhavle (DEV Community)** — [Building Production RAG Systems from Zero to Hero](https://dev.to/gautamvhavle/building-production-rag-systems-from-zero-to-hero-2f1i)
 5. **ggml-org** — [Llama-macOS (`Llama.app`) Native Local LLM Runner](https://github.com/ggml-org/Llama-macOS)
 6. **Docling Project** — [Docling: Document Conversion for GenAI & RAG](https://github.com/docling-project/docling)
+7. **Lewis et al. (2020)** — *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks* (`arXiv:2005.11401`)
+8. **Cormack et al. (2009)** — *Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods* (SIGIR 2009)
+9. **Liu et al. (2023)** — *Lost in the Middle: How Language Models Use Long Contexts* (`arXiv:2307.03172`)
+10. **Edge et al. (2024)** — *From Local to Global: A Graph RAG Approach to Query-Focused Summarization* (Microsoft GraphRAG, `arXiv:2404.16130`)
+11. **Anthropic (2024)** — [Introducing Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval)
+12. **Günther et al. (2024)** — *Late Chunking: Contextual Chunk Embeddings Using Long-Context Embedding Models* (`arXiv:2409.04701`)
+13. **Guo et al. (2024)** — *LightRAG: Simple and Fast Retrieval-Augmented Generation* (`arXiv:2410.05779`)
+14. **Gutiérrez et al. (2024)** — *HippoRAG: Neurobiologically Inspired Long-Term Memory for Large Language Models* (`arXiv:2405.14831`)
