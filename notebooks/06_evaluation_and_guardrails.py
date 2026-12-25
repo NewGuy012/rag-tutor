@@ -90,7 +90,7 @@ def _(default_client, mo):
         label="Embedding Engine:",
     )
     embed_url_ctl = mo.ui.text(
-        value="http://localhost:9931",
+        value="http://localhost:9932",
         label="Embedding Server URL (loopback only):",
     )
     embed_model_ctl = mo.ui.text(
@@ -259,7 +259,7 @@ def _(
             mo.md(
                 "**🟡 Neural `/v1/embeddings` Not Active (Comparing BM25 Keyword Search Instead)**\n\n"
                 "To enable real neural vectors locally, run an embedding GGUF in `llama.cpp` and select **Neural** above:\n"
-                "`llama-server -hf ggml-org/Nomic-Embed-Text-v1.5-GGUF --embedding --port 9932`\n\n"
+                "`llama-server -hf ggml-org/Qwen3-Embedding-0.6B-GGUF --embedding --port 9932` *(or `Nomic-Embed-Text-v1.5-GGUF`)*\n\n"
                 "| Rank | Chunk | BM25 Score | Source Section |\n"
                 "| :--- | :--- | :--- | :--- |\n" + _fmt_rows(_bm25_hits, ".3f")
             ),
@@ -331,7 +331,7 @@ def _(mo):
     )
     guard_rerank_ctl = mo.ui.switch(
         value=True,
-        label="Stage-2 Cross-Encoder Reranker (Calibrated Probability)",
+        label="Stage-2 Lexical Reranker Proxy (Simulated Cross-Encoder)",
     )
     return (
         guard_custom_ctl,
@@ -362,7 +362,7 @@ def _(mo):
         value="RRF-K60",
         label="Score Fusion:",
     )
-    eval_rerank_ctl = mo.ui.switch(value=True, label="Cross-Encoder Reranker")
+    eval_rerank_ctl = mo.ui.switch(value=True, label="Reranker Proxy (Stage-2)")
     eval_top_k_ctl = mo.ui.slider(1, 5, step=1, value=3, label="Top K:")
     eval_abstention_ctl = mo.ui.slider(
         0.0, 0.80, step=0.02, value=0.38, label="Abstention Cutoff:"
@@ -639,6 +639,7 @@ def _(
                 Adjust your custom pipeline settings below and watch **Your Custom Config** compete live
                 against four baselines across all **15 labeled cases** (`exact_code`, `semantic_paraphrase`,
                 `multi_hop`, `metadata_filtered`, and `unanswerable`).
+                *(Offline defaults use deterministic `LocalEmbeddingEngine` + Python BM25 + lexical reranker proxy; switch to Neural above to test real `/v1/embeddings` vectors.)*
                 """
             ),
             mo.hstack(

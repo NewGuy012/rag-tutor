@@ -477,7 +477,10 @@ def _(
             ),
             mo.Html(render_ingestion_audit_svg(ingested_doc, audits)),
             _chunk_tabs,
-            mo.md("---\n## 3. Downstream RAG Proof: Naive Index vs. Docling Index"),
+            mo.md(
+                "---\n## 3. Downstream RAG Proof: Naive Index vs. Docling Index\n"
+                "*(Uses DuckDB `FLOAT[128]` cosine + Python BM25 + deterministic lexical reranker proxy so this comparison runs reproducibly offline.)*"
+            ),
             mo.hstack([rag_strategy_ctl], justify="start"),
             query_input,
             mo.Html(_ab_html),

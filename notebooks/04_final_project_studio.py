@@ -97,7 +97,7 @@ def _(llm_client, mo):
         label="Embedding Backend:",
     )
     embed_url_ctl = mo.ui.text(
-        value="http://localhost:9931",
+        value="http://localhost:9932",
         label="Embedding URL (loopback):",
     )
     return (
@@ -146,7 +146,7 @@ def _(mo):
     hybrid_alpha_ctl = mo.ui.slider(
         0.0, 1.0, step=0.1, value=0.5, label="Hybrid α (BM25 ↔ Vector):"
     )
-    use_reranker_ctl = mo.ui.switch(value=True, label="Cross-Encoder Reranker")
+    use_reranker_ctl = mo.ui.switch(value=True, label="Reranker Proxy (Stage-2)")
     use_agentic_ctl = mo.ui.switch(value=True, label="Agentic Multi-Hop & Verification")
     top_k_ctl = mo.ui.slider(1, 5, step=1, value=3, label="Final Top K Context Chunks:")
     abstention_ctl = mo.ui.slider(
@@ -477,7 +477,7 @@ def _(
             [
                 mo.md(
                     f"**{'🛑' if _prod_abstained else '🚀'} Pipeline B: Production RAG ({_prod_meta})**\n\n"
-                    f"*Storage:* Embedded DuckDB (`FLOAT[{active_embedder.dim}]` + BM25)"
+                    f"*Storage:* Embedded DuckDB (`FLOAT[{active_embedder.dim}]` + Python BM25) · *Rerank:* Lexical proxy"
                 ),
                 mo.Html(
                     f'<div style="white-space:pre-wrap;">{html.escape(_prod_answer)}</div>'

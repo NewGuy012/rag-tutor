@@ -128,16 +128,16 @@ def _(mo):
                 "Which electric car was the first road vehicle in history to exceed 100 km/h in April 1899, and who drove it?",
                 "In April 1899, a Belgian torpedo-shaped electric car named 'La Jamais Contente' ('The Never Satisfied'), driven by Camille Jenatzy, became the first road vehicle in history to exceed 100 km/h (62 mph), reaching 105.88 km/h.",
             ),
-            "Private Protocol: What causes DuckDB error code ERR-VEC-768?": (
-                "What causes DuckDB diagnostic error code ERR-VEC-768 and how do I fix it?",
-                "Diagnostic ERR-VEC-768 (Dimension Mismatch) occurs when you index documents using a 768-dimension embedding model (like bge-base-en-v1.5) but query the table with a 384-dimension model. Enforce a single embedding dimension across indexing and retrieval.",
+            "Private Protocol (Synthetic Code): What causes ERR-VEC-768?": (
+                "What causes synthetic runbook diagnostic code ERR-VEC-768 and how do I fix it?",
+                "Diagnostic ERR-VEC-768 (Dimension Mismatch, synthetic code) occurs when you index documents using a 768-dimension embedding model (like bge-base-en-v1.5) but query the table with a 384-dimension model. Enforce a single embedding dimension across indexing and retrieval.",
             ),
             "EV Engineering: How many kWh equal 1 gallon of gasoline in EPA MPGe?": (
                 "How many kilowatt-hours (kWh) of electricity equal 1 gallon of gasoline in the EPA's MPGe rating, and what MPGe does a 4.0 miles/kWh EV achieve?",
                 "The EPA measures electric vehicle efficiency using MPGe (Miles Per Gallon equivalent), where 1 gallon of gasoline is defined as chemically equivalent to 33.7 kilowatt-hours (kWh) of electricity. An EV that achieves 4.0 miles per kWh earns an official rating of roughly 135 MPGe.",
             ),
         },
-        value="Private Protocol: What causes DuckDB error code ERR-VEC-768?",
+        value="Private Protocol (Synthetic Code): What causes ERR-VEC-768?",
         label="Choose a test question:",
     )
     return (hallucination_query_picker,)
@@ -285,7 +285,8 @@ def _(
                 $$\\text{cosine\\_similarity}(A, B) = \\frac{A \\cdot B}{\\|A\\| \\cdot \\|B\\|} = \\frac{\\sum_{i=1}^{n} A_i B_i}{\\sqrt{\\sum_{i=1}^{n} A_i^2} \\sqrt{\\sum_{i=1}^{n} B_i^2}}$$
 
                 Drag the sliders below to move 2D vectors **A** (teal) and **B** (amber), inspect the **orthogonal projection**
-                and **angle arc $\\theta$**, and compare **Cosine Similarity** against **Dot Product** and **Euclidean Distance**:
+                and **angle arc $\\theta$**, and compare **Cosine Similarity** against **Dot Product** and **Euclidean Distance**.
+                *(Production nuance: modern neural embedders—and this app's embedders—output **L2 unit-normalized vectors**, where cosine similarity equals dot product and ranks identically to Euclidean distance.)*
                 """
             ),
             mo.hstack([vec_a_x, vec_a_y, vec_b_x, vec_b_y], justify="start", gap=2),

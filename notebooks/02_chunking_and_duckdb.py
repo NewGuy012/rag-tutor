@@ -244,9 +244,9 @@ def _(mo):
                 "GROUP BY doc_source\n"
                 "ORDER BY doc_source;"
             ),
-            "Recipe 2: Verify L2 Unit Normalization (`array_cosine_similarity(embedding, embedding)`)": (
+            "Recipe 2: Verify L2 Unit Normalization (`SQRT(array_inner_product(embedding, embedding))`)": (
                 "SELECT chunk_id, doc_source, section_title, char_length,\n"
-                "       ROUND(array_cosine_similarity(embedding, embedding), 4) AS self_cosine_norm\n"
+                "       ROUND(SQRT(array_inner_product(embedding, embedding)), 4) AS l2_norm\n"
                 "FROM rag_chunks\n"
                 "LIMIT 6;"
             ),
@@ -328,6 +328,7 @@ def _(
                 ```
 
                 ### Live Vector Search in DuckDB SQL (`array_cosine_similarity`)
+                *(Note: Vector cosine search runs natively inside DuckDB SQL below; in Notebooks 03–06, Okapi BM25 runs in pure Python over these DuckDB rows so extension auto-loading stays locked down for local-first security. Standalone DuckDB can also load the `fts` extension.)*
                 """
             ),
             duck_query_input,

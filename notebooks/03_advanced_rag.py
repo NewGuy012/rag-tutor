@@ -199,8 +199,7 @@ def _(
                 """
                 ## 1. Hybrid Search: BM25 Keyword + Vector Similarity + Reciprocal Rank Fusion (RRF)
 
-                **Reciprocal Rank Fusion (RRF)** combines the rank positions from **Okapi BM25** (exact keyword match)
-                and **Cosine Similarity** (semantic meaning) without needing to normalize incompatible raw score scales:
+                **Weighted Reciprocal Rank Fusion (RRF)** extends canonical Cormack et al. (2009) RRF with retriever weights $\\alpha$ and $1 - \\alpha$, merging rank positions from **Okapi BM25** (computed in Python over DuckDB rows so extensions stay locked down) and **Cosine Similarity** without normalizing raw score scales:
 
                 $$\\text{RRF\\_Score}(d) = \\frac{\\alpha}{k + \\text{rank}_{\\text{vector}}(d)} + \\frac{1 - \\alpha}{k + \\text{rank}_{\\text{bm25}}(d)}$$
 
@@ -307,6 +306,8 @@ def _(
                 in DuckDB, but misses fine-grained token-to-token interactions.
                 A **Cross-Encoder Reranker** scores each candidate `(query, chunk)` pair together, promoting direct
                 answers above the **Top-$K$ Cutoff Line** and pushing down noisy distractors!
+
+                > *Transparency note:* For zero-download offline runs, this notebook's built-in `CrossEncoderReranker` is a **deterministic lexical proxy** simulating token-pair interaction. In production, swap in a neural reranker (`BAAI/bge-reranker-v2-m3`, `Qwen3-Reranker`, `Jina Reranker v3`)—for example locally via `llama-server -m bge-reranker-v2-m3.gguf --reranking --port 9933` (`POST /v1/rerank`).
                 """
             ),
             rerank_query_input,
@@ -314,7 +315,7 @@ def _(
             mo.Html(_slopegraph_html),
             mo.Html(_attn_html),
             mo.md(
-                "| Stage-2 Rank | Rank Shift from Stage-1 | Cross-Encoder Score | Document & Section | Reranker Interaction Signals |\n"
+                "| Stage-2 Rank | Rank Shift from Stage-1 | Proxy Score | Document & Section | Reranker Interaction Signals |\n"
                 "| :--- | :--- | :--- | :--- | :--- |\n" + "\n".join(_rerank_rows)
             ),
         ]
