@@ -1,7 +1,12 @@
 """RAG Tutor: Interactive educational toolkit for Retrieval-Augmented Generation."""
 
 from .agentic_rag import AgenticRAGPipeline
-from .chunker import chunk_document, load_sample_markdown_corpus
+from .chunker import (
+    build_parent_child_chunks,
+    chunk_document,
+    contextualize_chunks,
+    load_sample_markdown_corpus,
+)
 from .duckdb_store import DuckDBVectorStore
 from .evaluator import (
     DEFAULT_EVAL_BENCHMARK,
@@ -37,6 +42,7 @@ from .llm_backend import (
     resolve_embedder,
 )
 from .modular_graph_rag import (
+    GraphCommunity,
     KnowledgeGraphStore,
     ModularRAGConfig,
     ModularRAGPipeline,
@@ -62,12 +68,14 @@ from .visualizations import (
     render_ab_arena_comparison_svg,
     render_abstention_sweep_svg,
     render_chunk_timeline_svg,
+    render_context_strategy_comparison_svg,
     render_cross_attention_heatmap_svg,
     render_embedding_barcode_svg,
     render_embedding_space_2d_svg,
     render_eval_leaderboard_svg,
     render_faithfulness_audit_svg,
     render_fusion_comparison_svg,
+    render_graph_communities_svg,
     render_hybrid_rrf_svg,
     render_ingestion_audit_svg,
     render_rag_triad_svg,
@@ -85,6 +93,7 @@ __all__ = [
     "DoclingNotInstalledError",
     "DuckDBVectorStore",
     "EvalPipelineConfig",
+    "GraphCommunity",
     "HybridSearchEngine",
     "IngestionOptions",
     "IngestionValidationError",
@@ -100,11 +109,13 @@ __all__ = [
     "build_agentic_mermaid_diagram",
     "build_ingestion_pipeline_mermaid",
     "build_modular_rag_mermaid",
+    "build_parent_child_chunks",
     "build_rag_prompt",
     "build_studio_pipeline_mermaid",
     "chunk_document",
     "clear_ingestion_cache",
     "compute_retrieval_confidence",
+    "contextualize_chunks",
     "cosine_similarity",
     "default_comparison_configs",
     "dot_product",
@@ -125,12 +136,14 @@ __all__ = [
     "render_ab_arena_comparison_svg",
     "render_abstention_sweep_svg",
     "render_chunk_timeline_svg",
+    "render_context_strategy_comparison_svg",
     "render_cross_attention_heatmap_svg",
     "render_embedding_barcode_svg",
     "render_embedding_space_2d_svg",
     "render_eval_leaderboard_svg",
     "render_faithfulness_audit_svg",
     "render_fusion_comparison_svg",
+    "render_graph_communities_svg",
     "render_hybrid_rrf_svg",
     "render_ingestion_audit_svg",
     "render_rag_triad_svg",

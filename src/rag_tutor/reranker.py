@@ -1,4 +1,4 @@
-"""Cross-Encoder Reranking (`STAGE2-RERANK-15to3`) & Claim Grounding."""
+"""Deterministic lexical Cross-Encoder proxy (`STAGE2-RERANK-15to3`) & Claim Grounding."""
 
 from __future__ import annotations
 
@@ -34,10 +34,14 @@ class RerankedCandidate:
 
 
 class CrossEncoderReranker:
-    """Deterministic Stage-2 Cross-Encoder interaction scorer."""
+    """Deterministic lexical proxy simulating Cross-Encoder pair reranking offline.
+
+    In production, swap in a neural reranker such as `bge-reranker-v2-m3` or
+    `Qwen3-Reranker` (e.g., via `llama-server --reranking` on `POST /v1/rerank`).
+    """
 
     def score_pair(self, query: str, chunk_text: str) -> tuple[float, str]:
-        """Compute a Cross-Encoder interaction score in [0.0, 1.0] and explanation."""
+        """Compute a lexical interaction proxy score in [0.0, 1.0] and explanation."""
         q_tokens = tokenize(query, stem=False, drop_stopwords=True)
         if not q_tokens:
             return 0.5, "Empty query tokens"
@@ -57,7 +61,7 @@ class CrossEncoderReranker:
         )
         bigram_bonus = min(0.25, bigram_hits * 0.12)
 
-        q_lower, c_lower = query.lower(), chunk_text.lower()
+        q_lower = query.lower()
         intent_bonus = 0.0
         reasons = [
             f"token coverage={coverage:.0%}",
@@ -80,25 +84,12 @@ class CrossEncoderReranker:
             intent_bonus += 0.16
             reasons.append("exact technical identifier match")
 
-        distractor_penalty = 0.0
-        if (
-            (
-                "distractor example" in c_lower
-                or "early 2018 search prototypes" in c_lower
-            )
-            and "lost in the middle" not in q_lower
-            and "2018" not in q_lower
-        ):
-            distractor_penalty = 0.28
-            reasons.append("distractor context penalty (-0.28)")
-
         raw_logit = (
             -1.4
             + (2.2 * coverage)
             + (1.8 * best_sent_coverage)
             + (2.5 * bigram_bonus)
             + (2.0 * intent_bonus)
-            - (3.0 * distractor_penalty)
         )
         prob = 1.0 / (1.0 + math.exp(-raw_logit))
         return round(prob, 4), ", ".join(reasons)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .chunker import Chunk
@@ -23,6 +23,22 @@ from .scratch_rag import (
 
 ExpansionMode = Literal["none", "multi_query", "hyde"]
 FusionMethod = Literal["rrf", "convex"]
+GraphMode = Literal["local", "global"]
+
+_GLOBAL_QUERY_CUES = (
+    "theme",
+    "themes",
+    "overarching",
+    "summarize",
+    "summary",
+    "overview",
+    "across all",
+    "main topic",
+    "big picture",
+    "pillar",
+    "entire corpus",
+    "all document",
+)
 
 _EXPLICIT_TRIPLE_RE = re.compile(
     r"\(([A-Za-z0-9][A-Za-z0-9 ./_-]{1,40}),\s*([a-zA-Z_][a-zA-Z0-9 _-]{1,32}),\s*([A-Za-z0-9][A-Za-z0-9 ./_>-]{1,48})\)"
@@ -138,6 +154,54 @@ _CANONICAL_TRIPLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "Retrieval-Augmented Generation",
         ("lewis", "2020", "rag"),
     ),
+    (
+        "Contextual Retrieval",
+        "prepends",
+        "Document/Section Context Prefix",
+        ("contextual retrieval", "prepends", "header"),
+    ),
+    (
+        "Parent-Child Retrieval",
+        "expands_child_to",
+        "Full Parent Markdown Section",
+        ("parent-child", "small-to-big", "parent"),
+    ),
+    (
+        "Late Chunking",
+        "pools_after",
+        "Full-Document Transformer Encoding",
+        ("late chunking", "pooling", "document"),
+    ),
+    (
+        "Microsoft GraphRAG",
+        "builds",
+        "Leiden Community Summaries",
+        ("microsoft graphrag", "leiden", "community"),
+    ),
+    (
+        "LightRAG",
+        "uses",
+        "Dual-Level Entity + Theme Retrieval",
+        ("lightrag", "dual-level", "entity"),
+    ),
+    (
+        "HippoRAG",
+        "runs",
+        "Personalized PageRank over KG",
+        ("hipporag", "pagerank", "episodic"),
+    ),
+    (
+        "DBSF",
+        "normalizes_via",
+        "Mean +/- 3 Std to [0, 1]",
+        ("dbsf", "distribution-based", "std"),
+    ),
+    (
+        "PostgreSQL pgvector",
+        "pairs_with",
+        "pg_search Tantivy BM25",
+        ("pgvector", "pg_search", "postgres"),
+    ),
 )
 
 
@@ -150,6 +214,18 @@ class KnowledgeTriple:
     obj: str
     source_chunk_id: int
     doc_source: str
+
+
+@dataclass(frozen=True)
+class GraphCommunity:
+    """A thematic entity cluster and grounded summary for Global GraphRAG queries."""
+
+    community_id: int
+    title: str
+    entities: tuple[str, ...]
+    triples: tuple[KnowledgeTriple, ...]
+    source_chunk_ids: tuple[int, ...]
+    summary: str
 
 
 @dataclass
@@ -177,6 +253,8 @@ class ModularRAGConfig:
     expansion_mode: ExpansionMode = "none"
     enable_dense_sparse: bool = True
     enable_graph: bool = True
+    graph_mode: GraphMode = "local"
+    expand_to_parent: bool = False
     department: str | None = None
     min_year: int | None = None
     fusion_method: FusionMethod = "rrf"
@@ -203,6 +281,7 @@ class ModularCandidate:
     sources: list[str]
     vector_score: float = 0.0
     bm25_score: float = 0.0
+    parent_text: str = ""
 
 
 @dataclass
@@ -218,6 +297,7 @@ class ModularRAGTrace:
     abstained: bool = False
     peak_confidence: float = 0.0
     abstention_threshold: float = 0.0
+    matched_communities: list[tuple[GraphCommunity, float]] = field(default_factory=list)
 
 
 class KnowledgeGraphStore:
@@ -355,6 +435,182 @@ class KnowledgeGraphStore:
             norm_chunk_scores,
         )
 
+    def detect_communities(
+        self,
+        allowed_chunk_ids: set[int] | None = None,
+        max_communities: int = 5,
+    ) -> list[GraphCommunity]:
+        """Partition KG entities into deterministic thematic communities with grounded summaries."""
+        triples = [
+            t
+            for t in self.triples
+            if allowed_chunk_ids is None or t.source_chunk_id in allowed_chunk_ids
+        ]
+        if not triples:
+            return []
+
+        adj: dict[str, set[str]] = defaultdict(set)
+        for t in triples:
+            adj[t.subject].add(t.obj)
+            adj[t.obj].add(t.subject)
+        ranked_entities = sorted(adj, key=lambda e: (-len(adj[e]), e))
+
+        # Seed one hub per connected component first, then well-separated hubs (dist >= 2).
+        seen_nodes: set[str] = set()
+        seeds: list[str] = []
+        components: list[list[str]] = []
+        for ent in ranked_entities:
+            if ent in seen_nodes:
+                continue
+            comp: list[str] = []
+            q: deque[str] = deque([ent])
+            seen_nodes.add(ent)
+            while q:
+                cur = q.popleft()
+                comp.append(cur)
+                for nxt in sorted(adj[cur]):
+                    if nxt not in seen_nodes:
+                        seen_nodes.add(nxt)
+                        q.append(nxt)
+            components.append(sorted(comp, key=lambda e: (-len(adj[e]), e)))
+
+        components.sort(key=lambda c: (-len(c), c[0]))
+        max_comm = max(1, int(max_communities))
+        for comp in components:
+            if len(seeds) >= max_comm:
+                break
+            seeds.append(comp[0])
+
+        seed_neighbors = {n for s in seeds for n in adj[s]} | set(seeds)
+        for ent in ranked_entities:
+            if len(seeds) >= max_comm:
+                break
+            if len(adj[ent]) >= 2 and ent not in seed_neighbors:
+                seeds.append(ent)
+                seed_neighbors.update(adj[ent])
+                seed_neighbors.add(ent)
+
+        # Deterministic multi-source BFS assigns each entity to its nearest hub community.
+        owner: dict[str, int] = {}
+        bfs: deque[tuple[str, int]] = deque()
+        for idx, seed in enumerate(seeds):
+            owner[seed] = idx
+            bfs.append((seed, idx))
+        while bfs:
+            cur, cid = bfs.popleft()
+            for nxt in sorted(adj[cur]):
+                if nxt not in owner:
+                    owner[nxt] = cid
+                    bfs.append((nxt, cid))
+        for ent in ranked_entities:
+            owner.setdefault(ent, 0)
+
+        grouped_triples: dict[int, list[KnowledgeTriple]] = defaultdict(list)
+        grouped_entities: dict[int, set[str]] = defaultdict(set)
+        for t in triples:
+            cid = owner[t.subject]
+            grouped_triples[cid].append(t)
+            grouped_entities[cid].add(t.subject)
+            grouped_entities[cid].add(t.obj)
+
+        raw_comms: list[GraphCommunity] = []
+        for cid, c_triples in grouped_triples.items():
+            ents = tuple(sorted(grouped_entities[cid], key=lambda e: (-len(adj[e]), e)))
+            title = f"{ents[0]} & {ents[1]}" if len(ents) >= 2 else ents[0]
+            docs = sorted({t.doc_source for t in c_triples})
+            chunk_ids = tuple(sorted({t.source_chunk_id for t in c_triples}))
+            key_links = "; ".join(
+                f"{t.subject} {t.predicate.replace('_', ' ')} {t.obj}"
+                for t in c_triples[:3]
+            )
+            summary = (
+                f"Theme centered on {', '.join(ents[:3])} "
+                f"({len(c_triples)} relation(s) across {', '.join(docs)}). "
+                f"Key links: {key_links}."
+            )
+            raw_comms.append(
+                GraphCommunity(
+                    community_id=cid + 1,
+                    title=title,
+                    entities=ents,
+                    triples=tuple(c_triples),
+                    source_chunk_ids=chunk_ids,
+                    summary=summary,
+                )
+            )
+
+        raw_comms.sort(key=lambda c: (-len(c.triples), c.title))
+        return [
+            GraphCommunity(
+                community_id=i + 1,
+                title=c.title,
+                entities=c.entities,
+                triples=c.triples,
+                source_chunk_ids=c.source_chunk_ids,
+                summary=c.summary,
+            )
+            for i, c in enumerate(raw_comms)
+        ]
+
+    def search_global(
+        self,
+        query: str,
+        top_k_communities: int = 3,
+        allowed_chunk_ids: set[int] | None = None,
+    ) -> list[tuple[GraphCommunity, float]]:
+        """Score community summaries for broad global sensemaking queries."""
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+        communities = self.detect_communities(allowed_chunk_ids=allowed_chunk_ids)
+        if not communities:
+            return []
+
+        q_lower = cleaned.lower()
+        q_tokens = set(tokenize(cleaned, stem=True, drop_stopwords=True))
+        scored: list[tuple[float, float, GraphCommunity]] = []
+        for comm in communities:
+            haystack = (
+                f"{comm.title} {' '.join(comm.entities)} {comm.summary}".lower()
+            )
+            c_tokens = set(tokenize(haystack, stem=True, drop_stopwords=True))
+            overlap = len(q_tokens & c_tokens)
+            ent_hits = sum(
+                1 for e in comm.entities if len(e) >= 3 and e.lower() in q_lower
+            )
+            raw = overlap + 2.0 * ent_hits
+            if raw > 0.0:
+                coverage = overlap / max(1, len(q_tokens)) if q_tokens else 0.0
+                scored.append((raw, coverage, comm))
+
+        top_k = max(1, int(top_k_communities))
+        if scored:
+            scored.sort(
+                key=lambda item: (item[0], len(item[2].triples), -item[2].community_id),
+                reverse=True,
+            )
+            peak = scored[0][0]
+            return [
+                (
+                    comm,
+                    round(clamp((raw / peak) * (0.4 + 0.6 * cov)), 4),
+                )
+                for raw, cov, comm in scored[:top_k]
+            ]
+
+        if any(cue in q_lower for cue in _GLOBAL_QUERY_CUES):
+            ranked = sorted(
+                communities,
+                key=lambda c: (len(c.triples), len(c.entities), -c.community_id),
+                reverse=True,
+            )[:top_k]
+            max_triples = max(1, len(ranked[0].triples))
+            return [
+                (comm, round(0.65 * (len(comm.triples) / max_triples), 4))
+                for comm in ranked
+            ]
+        return []
+
 
 class QueryExpander:
     """Pre-retrieval query expansion supporting Multi-Query and HyDE."""
@@ -467,6 +723,7 @@ def _make_candidate(
         sources=list(sources),
         vector_score=src.vector_score if isinstance(src, HybridSearchResult) else 0.0,
         bm25_score=src.bm25_score if isinstance(src, HybridSearchResult) else 0.0,
+        parent_text=src.parent_text if isinstance(src, Chunk) else "",
     )
 
 
@@ -581,6 +838,8 @@ class ModularRAGPipeline:
                     cand.base_fusion_score = round(multi_scores[cid], 6)
                     cand.combined_score = cand.base_fusion_score
 
+        matched_communities: list[tuple[GraphCommunity, float]] = []
+        graph_source_label = "Knowledge-Graph"
         if cfg.enable_graph:
             allowed_ids = (
                 {
@@ -591,9 +850,29 @@ class ModularRAGPipeline:
                 if has_sql_filter
                 else None
             )
-            graph_result = self.graph_store.search(
-                cleaned_query, max_hops=2, allowed_chunk_ids=allowed_ids
-            )
+            if cfg.graph_mode == "global":
+                graph_source_label = "GraphRAG-Community"
+                matched_communities = self.graph_store.search_global(
+                    cleaned_query, allowed_chunk_ids=allowed_ids
+                )
+                global_chunk_scores: dict[int, float] = {}
+                global_triples: list[tuple[KnowledgeTriple, int]] = []
+                for comm, comm_score in matched_communities:
+                    for cid in comm.source_chunk_ids:
+                        global_chunk_scores[cid] = max(
+                            global_chunk_scores.get(cid, 0.0), comm_score
+                        )
+                    for triple in comm.triples[:3]:
+                        global_triples.append((triple, 1))
+                graph_result = GraphSearchResult(
+                    seed_entities=[comm.title for comm, _ in matched_communities],
+                    matched_triples=global_triples[:12],
+                    chunk_scores=global_chunk_scores,
+                )
+            else:
+                graph_result = self.graph_store.search(
+                    cleaned_query, max_hops=2, allowed_chunk_ids=allowed_ids
+                )
         else:
             graph_result = GraphSearchResult([], [], {})
 
@@ -610,12 +889,16 @@ class ModularRAGPipeline:
                 cand = candidates_by_id.get(cid)
                 if cand is None:
                     candidates_by_id[cid] = _make_candidate(
-                        ch, 0.0, bonus, ["Knowledge-Graph"]
+                        ch, 0.0, bonus, [graph_source_label]
                     )
                 else:
                     cand.combined_score = round(cand.base_fusion_score + bonus, 6)
-                    if "Knowledge-Graph" not in cand.sources:
-                        cand.sources.append("Knowledge-Graph")
+                    if graph_source_label not in cand.sources:
+                        cand.sources.append(graph_source_label)
+
+        for cand in candidates_by_id.values():
+            if not cand.parent_text and (src_ch := self.chunks_by_id.get(cand.chunk_id)):
+                cand.parent_text = src_ch.parent_text
 
         stage1_candidates = sorted(
             candidates_by_id.values(),
@@ -664,11 +947,33 @@ class ModularRAGPipeline:
                 abstention_threshold=threshold,
             )
 
-        context_blocks = [
-            f"[Chunk #{c.chunk_id} | {c.doc_source} > {c.section_title} | sources={','.join(c.sources)}]\n{c.text}"
-            for c in final_candidates
-        ]
-        if graph_result.matched_triples:
+        context_blocks: list[str] = []
+        retrieved_ctx_texts: list[str] = []
+        seen_parents: set[str] = set()
+        for c in final_candidates:
+            parent_body = (c.parent_text or "").strip()
+            if cfg.expand_to_parent and parent_body:
+                if parent_body in seen_parents:
+                    continue
+                seen_parents.add(parent_body)
+                context_blocks.append(
+                    f"[Chunk #{c.chunk_id} Parent Section | {c.doc_source} > {c.section_title} | sources={','.join(c.sources)},Parent-Section]\n{parent_body}"
+                )
+                retrieved_ctx_texts.append(parent_body)
+            else:
+                context_blocks.append(
+                    f"[Chunk #{c.chunk_id} | {c.doc_source} > {c.section_title} | sources={','.join(c.sources)}]\n{c.text}"
+                )
+                retrieved_ctx_texts.append(c.text)
+
+        if matched_communities:
+            comm_summary = "\n".join(
+                f"- Community #{comm.community_id} ({comm.title}, score={sc:.2f}): {comm.summary}"
+                for comm, sc in matched_communities
+            )
+            context_blocks.append(f"[GraphRAG Community Summaries]\n{comm_summary}")
+            retrieved_ctx_texts.append(comm_summary)
+        elif graph_result.matched_triples:
             triple_summary = "; ".join(
                 f"({t.subject} --[{t.predicate}]--> {t.obj})"
                 for t, _ in graph_result.matched_triples[:6]
@@ -681,7 +986,7 @@ class ModularRAGPipeline:
             user_prompt=user_prompt,
             model=model,
             enable_thinking=enable_thinking,
-            retrieved_context=[c.text for c in final_candidates],
+            retrieved_context=retrieved_ctx_texts,
         )
 
         return ModularRAGTrace(
@@ -694,4 +999,5 @@ class ModularRAGPipeline:
             abstained=False,
             peak_confidence=peak_confidence,
             abstention_threshold=threshold,
+            matched_communities=matched_communities,
         )

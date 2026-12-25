@@ -122,7 +122,7 @@ DEFAULT_EVAL_BENCHMARK: tuple[EvalCase, ...] = (
         expected_evidence_groups=(("err-chunk-004", "zero vector"),),
         reference_answer=(
             "ERR-CHUNK-004 occurs when whitespace-only or short chunks under 15 characters "
-            "produce a zero vector norm, causing array_cosine_similarity to return NULL or NaN."
+            "produce a zero vector norm, causing array_cosine_similarity in DuckDB 2.x to return NaN."
         ),
     ),
     EvalCase(
@@ -163,10 +163,11 @@ DEFAULT_EVAL_BENCHMARK: tuple[EvalCase, ...] = (
         category="semantic_paraphrase",
         query="What happens when you stuff 50 noisy passages into the middle of an LLM prompt?",
         expected_doc_sources=("03_production_rag_patterns.md",),
-        expected_evidence_groups=(("lost in the middle", "25%"),),
+        expected_evidence_groups=(("lost in the middle", "context rot"),),
         reference_answer=(
-            "Stuffing 50 noisy chunks triggers the Lost in the Middle effect, dropping LLM accuracy "
-            "by up to 25% while quadrupling inference latency."
+            "Stuffing 50 noisy chunks triggers the Lost in the Middle effect (Liu et al., 2023), "
+            "degrading QA accuracy by 15-20+ percentage points on early long-context LLMs, and "
+            "Context Rot research shows distractors still hurt modern large-window models."
         ),
     ),
     EvalCase(

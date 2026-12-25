@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 MIN_CHUNK_CHARS = 15
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
@@ -39,6 +42,8 @@ class Chunk:
     overlap_chars: int = 0
     department: str = "general"
     updated_year: int = 2026
+    parent_text: str = ""
+    context_prefix: str = ""
 
     @property
     def char_length(self) -> int:
@@ -174,6 +179,7 @@ def chunk_markdown_sections(
                     end_char=s_end,
                     department=department,
                     updated_year=updated_year,
+                    parent_text=sec_text,
                 )
             )
         else:
@@ -186,9 +192,121 @@ def chunk_markdown_sections(
                 sc.section_title = f"{sec_title} (Part {idx + 1})"
                 sc.start_char += s_start
                 sc.end_char += s_start
+                sc.parent_text = sec_text
                 chunks.append(sc)
 
     return chunks
+
+
+def build_parent_child_chunks(
+    text: str,
+    child_size: int = 220,
+    child_overlap: int = 40,
+    doc_source: str = "document.md",
+) -> list[Chunk]:
+    """Split Markdown into compact child chunks retaining full parent section text."""
+    if not text.strip():
+        return []
+    child_size = max(60, int(child_size))
+    chunks: list[Chunk] = []
+    department, updated_year = infer_doc_metadata(doc_source)
+    for sec_title, raw_start, raw_end in iter_markdown_sections(text):
+        raw_sec = text[raw_start:raw_end]
+        sec_text = raw_sec.strip()
+        if len(sec_text) < MIN_CHUNK_CHARS:
+            continue
+        s_start = raw_start + (len(raw_sec) - len(raw_sec.lstrip()))
+        s_end = s_start + len(sec_text)
+        if len(sec_text) <= child_size:
+            chunks.append(
+                Chunk(
+                    chunk_id=len(chunks) + 1,
+                    doc_source=doc_source,
+                    section_title=sec_title,
+                    text=sec_text,
+                    start_char=s_start,
+                    end_char=s_end,
+                    department=department,
+                    updated_year=updated_year,
+                    parent_text=sec_text,
+                )
+            )
+        else:
+            for idx, sc in enumerate(
+                chunk_fixed_character(sec_text, child_size, child_overlap, doc_source)
+            ):
+                sc.chunk_id = len(chunks) + 1
+                sc.section_title = f"{sec_title} (Child {idx + 1})"
+                sc.start_char += s_start
+                sc.end_char += s_start
+                sc.parent_text = sec_text
+                chunks.append(sc)
+    return chunks
+
+
+def contextualize_chunks(
+    chunks: Sequence[Chunk],
+    llm_client: Any | None = None,
+    model: str | None = None,
+) -> list[Chunk]:
+    """Prepend document/section context to chunks (LLM when online, deterministic offline)."""
+    if not chunks:
+        return []
+    doc_titles: dict[str, str] = {}
+    for ch in chunks:
+        if ch.doc_source in doc_titles:
+            continue
+        title = (
+            ch.section_title.split(" (")[0]
+            if ch.section_title
+            and not ch.section_title.startswith(("Window #", "Introduction"))
+            else Path(ch.doc_source).stem.replace("_", " ").title()
+        )
+        doc_titles[ch.doc_source] = title
+
+    use_llm = llm_client is not None and bool(model) and model != "educational-fallback"
+    out: list[Chunk] = []
+    for ch in chunks:
+        body = ch.text
+        if ch.context_prefix and body.startswith(f"{ch.context_prefix}\n"):
+            body = body[len(ch.context_prefix) + 1 :]
+
+        prefix = ""
+        if use_llm:
+            parent_excerpt = (ch.parent_text or body)[:600]
+            res = llm_client.generate(
+                system_prompt=(
+                    "Write one concise sentence (max 25 words) situating this chunk "
+                    "within its document and section for search indexing. Return only that sentence."
+                ),
+                user_prompt=(
+                    f"Document: {ch.doc_source}\nSection: {ch.section_title}\n"
+                    f"Excerpt: {parent_excerpt}\nChunk: {body[:350]}"
+                ),
+                model=model,
+                enable_thinking=False,
+                max_tokens=60,
+                retrieved_context=[],
+            )
+            if getattr(res, "backend", "") == "llama-macos" and res.content.strip():
+                prefix = f"[Context: {res.content.strip()}]"
+
+        if not prefix:
+            doc_title = doc_titles[ch.doc_source]
+            prefix = (
+                f"[Context: {doc_title} ({ch.doc_source}) | "
+                f"Section: {ch.section_title} | "
+                f"Dept: {ch.department}, {ch.updated_year}]"
+            )
+
+        out.append(
+            dataclasses.replace(
+                ch,
+                text=f"{prefix}\n{body}",
+                context_prefix=prefix,
+            )
+        )
+    return out
 
 
 def chunk_document(

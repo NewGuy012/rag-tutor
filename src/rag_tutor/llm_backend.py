@@ -92,7 +92,7 @@ SEMANTIC_CLUSTERS: tuple[tuple[str, frozenset[str]], ...] = tuple(
         ),
         (
             "reranking_cross_encoder",
-            "rerank reranker reranking cross-encoder bi-encoder ms-marco stage stage2-rerank-15to3 noise distractor precision lost middle attention",
+            "rerank reranker reranking cross-encoder bi-encoder ms-marco qwen3 jina mxbai stage stage2-rerank-15to3 noise distractor precision lost middle context-rot rot attention",
         ),
         (
             "agentic_rag_workflow",
@@ -100,15 +100,15 @@ SEMANTIC_CLUSTERS: tuple[tuple[str, frozenset[str]], ...] = tuple(
         ),
         (
             "chunking_splitting",
-            "chunk chunks chunking split splitting overlap boundary window token tokens section markdown character paragraph",
+            "chunk chunks chunking split splitting overlap boundary window token tokens section markdown character paragraph contextual contextualize parent-child small-to-big parent child late-chunking",
         ),
         (
             "graph_rag_knowledge",
-            "graph graphrag knowledge entity entities triple triples relation relationship relationships hop hops traverse traversal subgraph node edge",
+            "graph graphrag lightrag hipporag leiden community communities global sensemaking knowledge entity entities triple triples relation relationship relationships hop hops traverse traversal subgraph node edge",
         ),
         (
             "modular_query_expansion",
-            "modular hyde hypothetical multi-query expansion expand convex linear normalization splade dense sparse metadata filter filtering qdrant weaviate pinecone elasticsearch cohere convex-alpha-70",
+            "modular hyde hypothetical multi-query expansion expand convex linear dbsf normalization splade dense sparse metadata filter filtering qdrant weaviate pinecone elasticsearch pgvector lancedb cohere convex-alpha-70",
         ),
     )
 )

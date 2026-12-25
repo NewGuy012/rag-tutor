@@ -68,7 +68,11 @@ class DuckDBChunkRecord:
 
 
 class DuckDBVectorStore:
-    """Embedded DuckDB vector (`FLOAT[dim]`) and Okapi BM25 store."""
+    """Embedded DuckDB vector (`FLOAT[dim]`) store with in-process Python Okapi BM25.
+
+    Extension auto-loading is disabled for local-first security, so BM25 runs in
+    pure Python over rows stored in DuckDB (standalone DuckDB can use the `fts` extension).
+    """
 
     def __init__(
         self,
@@ -303,7 +307,7 @@ class DuckDBVectorStore:
         department: str | None = None,
         min_year: int | None = None,
     ) -> list[DuckDBChunkRecord]:
-        """Compute Okapi BM25 (`BM25-K1-1.2`, `b=0.75`) over chunks stored in DuckDB."""
+        """Compute Okapi BM25 (`BM25-K1-1.2`, `b=0.75`) in Python over DuckDB rows."""
         query_terms = list(dict.fromkeys(tokenize(query, stem=False)))
         if not query_terms:
             return []

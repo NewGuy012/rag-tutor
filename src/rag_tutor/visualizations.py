@@ -6,6 +6,7 @@ import html
 import math
 import re
 from collections.abc import Sequence
+from typing import Any
 
 from .agentic_rag import AgenticTrace
 from .chunker import Chunk, extract_markdown_headings
@@ -15,6 +16,7 @@ from .hybrid_search import HybridSearchResult
 from .ingestor import ChunkingStrategyAudit, IngestedDocument
 from .llm_backend import SEMANTIC_CLUSTERS, embedding_band_bounds
 from .modular_graph_rag import (
+    GraphCommunity,
     GraphSearchResult,
     ModularRAGConfig,
     QueryExpansionResult,
@@ -816,7 +818,7 @@ def render_rerank_slopegraph_svg(
         """,
     )
     return _card_shell(
-        "🔀 Stage-1 (Hybrid Recall) → Stage-2 (Cross-Encoder) Rank Slopegraph",
+        "🔀 Stage-1 (Hybrid Recall) → Stage-2 (Lexical Reranker Proxy) Rank Slopegraph",
         f'<span style="color:#2dd4bf;">━ Promoted Direct Answers</span> · <span style="color:#f43f5e;">━ Demoted Distractors</span> · <span style="color:#38bdf8;">▭ Top-{top_k} Prompt Cutoff</span>',
         svg,
     )
@@ -884,7 +886,7 @@ def render_cross_attention_heatmap_svg(
         responsive=False,
     )
     return _card_shell(
-        f"🎯 Cross-Encoder Token × Sentence Attention Matrix: <code>{_esc(section_title)}</code>",
+        f"🎯 Token × Sentence Interaction Matrix (Lexical Reranker Proxy): <code>{_esc(section_title)}</code>",
         f'<span style="font-family:monospace;color:#2dd4bf;">Score = {rerank_score:.4f} ({_esc(explanation)})</span>',
         svg,
         margin="10px 0 0 0",
@@ -1000,7 +1002,7 @@ def build_studio_pipeline_mermaid(
     )
     hybrid_lbl = f"Hybrid RRF (α={alpha:.1f} Vec / {1.0 - alpha:.1f} BM25)"
     rerank_node = (
-        f'Rerank["Stage-2 Cross-Encoder (Top-{top_k})"]'
+        f'Rerank["Stage-2 Reranker Proxy (Top-{top_k})"]'
         if use_reranker or use_agentic
         else f'Rerank["Reranker Bypassed (Direct Top-{top_k})"]'
     )
@@ -1288,27 +1290,129 @@ def build_modular_rag_mermaid(
         lines.append(f'    Pre --> Fuse{{"{fusion_lbl}"}}')
 
     if config.enable_graph:
-        n_triples = len(graph_result.matched_triples) if graph_result else 0
-        lines.append(f'    Pre --> Graph[("Knowledge Graph ({n_triples} triples)")]')
+        if config.graph_mode == "global":
+            lines.append(
+                '    Pre --> Graph[("GraphRAG Global Communities")]'
+            )
+        else:
+            n_triples = len(graph_result.matched_triples) if graph_result else 0
+            lines.append(
+                f'    Pre --> Graph[("Knowledge Graph Local BFS ({n_triples} triples)")]'
+            )
         lines.append("    Graph --> Fuse")
 
     if config.use_reranker:
         lines.append(
-            f'    Fuse --> Rerank["Stage-2 Cross-Encoder (Top-{config.stage1_k} -> Top-{config.final_top_k})"]'
+            f'    Fuse --> Rerank["Stage-2 Reranker Proxy (Top-{config.stage1_k} -> Top-{config.final_top_k})"]'
         )
     else:
         lines.append(
             f'    Fuse --> Rerank["Reranker Bypassed (Top-{config.final_top_k})"]'
         )
 
+    upstream = "Rerank"
+    if config.expand_to_parent:
+        lines.append('    Rerank --> Parent["Parent-Section Expansion"]')
+        upstream = "Parent"
+
     _append_abstention_tail(
         lines,
-        "Rerank",
+        upstream,
         config.abstention_threshold,
         abstained,
         "Grounded LLM Synthesis (Llama.app)",
     )
     return "\n".join(lines)
+
+
+def render_graph_communities_svg(
+    communities: Sequence[tuple[GraphCommunity, float]],
+) -> str:
+    """Render thematic GraphRAG communities with hub entities and global relevance bars."""
+    if not communities:
+        return (
+            '<div style="background:#0f172a;padding:14px;border-radius:12px;border:1px solid #334155;color:#94a3b8;font-size:13px;">'
+            "🌐 <strong>No GraphRAG communities matched this query.</strong> Try a broad query like "
+            '<code>"Summarize the main themes across all documents"</code> or mention entities like '
+            "<code>DuckDB</code>, <code>Contextual Retrieval</code>, or <code>Qdrant</code>.</div>"
+        )
+
+    palette = ("#38bdf8", "#2dd4bf", "#c084fc", "#f59e0b", "#fb7185")
+    cards = []
+    for idx, (comm, score) in enumerate(communities):
+        col = palette[idx % len(palette)]
+        pills = " ".join(
+            f'<span style="background:#1e293b;color:{col};padding:2px 7px;border-radius:999px;font-size:10.5px;font-family:monospace;">'
+            f"{_esc(_trunc(ent, 24))}</span>"
+            for ent in comm.entities[:5]
+        )
+        cards.append(
+            _metric_row(
+                f'<span style="color:#f8fafc;font-family:monospace;"><strong>Community #{comm.community_id}:</strong> {_esc(_trunc(comm.title, 42))}</span>',
+                f'<span style="color:{col};font-family:monospace;font-weight:700;">{len(comm.triples)} triples · {len(comm.source_chunk_ids)} chunks · score={score:.2f}</span>',
+                _pct(score * 100.0, lo=6.0),
+                col,
+                bar_h=7,
+                boxed=True,
+                sub_html=(
+                    f'<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;">{pills}</div>'
+                    f'<div style="margin-top:5px;font-size:11.5px;color:#cbd5e1;">{_esc(_trunc(comm.summary, 185, "..."))}</div>'
+                ),
+            )
+        )
+    return _card_shell(
+        f"🌐 Global GraphRAG Community Summaries ({len(communities)} Thematic Clusters)",
+        '<span style="color:#94a3b8;">Hub-seeded entity partitions · Grounded multi-doc summaries</span>',
+        "".join(cards),
+    )
+
+
+def render_context_strategy_comparison_svg(
+    results: Sequence[dict[str, Any]],
+) -> str:
+    """Render side-by-side comparison for Raw vs. Contextual vs. Parent-Child retrieval."""
+    if not results:
+        return ""
+
+    colors = ("#f59e0b", "#38bdf8", "#2dd4bf")
+    max_ctx = max((int(r.get("context_chars", 1)) for r in results), default=1)
+    rows = []
+    for idx, item in enumerate(results):
+        col = colors[idx % len(colors)]
+        label = str(item.get("strategy", "Strategy"))
+        score = float(item.get("top_score", 0.0))
+        ctx_chars = int(item.get("context_chars", 0))
+        hit_rank = item.get("target_rank")
+        rank_txt = f"Hit #{hit_rank}" if hit_rank else "Miss"
+        note = str(item.get("note", ""))
+        ctx_pct = _pct((ctx_chars / max(1, max_ctx)) * 100.0, lo=6.0)
+        rows.append(
+            _metric_row(
+                f'<span style="color:#f8fafc;font-weight:700;">{_esc(label)}</span>',
+                f'<span style="color:{col};font-family:monospace;font-weight:700;">{_esc(rank_txt)} · score={score:.4f} · ctx={ctx_chars:,} ch</span>',
+                _pct(score * 100.0, lo=6.0),
+                col,
+                bar_h=8,
+                boxed=True,
+                sub_html=(
+                    f'<div style="margin-top:5px;display:flex;align-items:center;gap:8px;font-size:11px;color:#94a3b8;">'
+                    f'<span style="min-width:110px;">Synthesis ctx:</span>'
+                    f'<div style="flex:1;background:#1e293b;height:6px;border-radius:3px;overflow:hidden;">'
+                    f'<div style="width:{ctx_pct:.1f}%;background:{col};opacity:0.55;height:100%;"></div></div>'
+                    f'<span style="font-family:monospace;">{ctx_chars:,} chars</span></div>'
+                    + (
+                        f'<div style="margin-top:4px;font-size:11px;color:#cbd5e1;">{_esc(note)}</div>'
+                        if note
+                        else ""
+                    )
+                ),
+            )
+        )
+    return _card_shell(
+        "🧩 Contextual Retrieval vs. Parent-Child (Small-to-Big) Comparison",
+        '<span style="color:#94a3b8;">Top bar = retrieval fusion score · Bottom bar = LLM context size (chars)</span>',
+        "".join(rows),
+    )
 
 
 def _triad_color(score: float) -> str:
