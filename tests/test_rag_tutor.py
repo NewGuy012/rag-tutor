@@ -363,6 +363,154 @@ class TestRAGTutor(unittest.TestCase):
             )
             self.assertGreaterEqual(len(res32.final_candidates), 1)
 
+    def test_contextual_and_parent_child_chunking(self) -> None:
+        sample = (
+            "# Alpha Spec\n\n"
+            "## 1. Memory Limits\n\n"
+            + "It enforces a hard 15 MiB ceiling before any parser executes. " * 6
+            + "\n\n## 2. Caching\n\n"
+            + "Repeated identical payloads return from the bounded SHA-256 cache immediately."
+        )
+        children = rt.build_parent_child_chunks(
+            sample, child_size=140, child_overlap=25, doc_source="alpha_spec.md"
+        )
+        self.assertGreaterEqual(len(children), 3)
+        sec1_children = [c for c in children if c.section_title.startswith("1. Memory")]
+        self.assertGreaterEqual(len(sec1_children), 2)
+        self.assertGreater(
+            len(sec1_children[0].parent_text), len(sec1_children[0].text)
+        )
+
+        ctx_once = rt.contextualize_chunks(children)
+        ctx_twice = rt.contextualize_chunks(ctx_once)
+        self.assertTrue(ctx_once[0].text.startswith("[Context:"))
+        self.assertEqual(ctx_once[0].text, ctx_twice[0].text)
+        self.assertEqual(ctx_once[0].parent_text, children[0].parent_text)
+
+        online_client = rt.LlamaMacOSClient()
+        with mock.patch.object(
+            online_client,
+            "generate",
+            return_value=LLMGenerationResult(
+                content="Describes the 15 MiB file ceiling in Alpha Spec.",
+                model="mock-llm",
+                backend="llama-macos",
+                latency_ms=4.0,
+            ),
+        ):
+            llm_ctx = rt.contextualize_chunks(
+                children[:1], llm_client=online_client, model="mock-llm"
+            )
+            self.assertIn(
+                "Describes the 15 MiB file ceiling", llm_ctx[0].context_prefix
+            )
+
+        with rt.DuckDBVectorStore(
+            embedding_dim=self.embedder.dim, embed_fn=self.embedder.embed
+        ) as pc_store:
+            pc_store.index_chunks(children)
+            pc_pipe = rt.ModularRAGPipeline(
+                store=pc_store,
+                chunks=children,
+                llm_client=self.client,
+                embed_fn=self.embedder.embed,
+            )
+            with mock.patch.object(
+                self.client,
+                "generate",
+                return_value=LLMGenerationResult(
+                    content="Hard 15 MiB ceiling.",
+                    model="mock-llm",
+                    backend="llama-macos",
+                    latency_ms=2.0,
+                ),
+            ) as gen_mock:
+                pc_pipe.run(
+                    "What hard ceiling is enforced before parsing?",
+                    config=rt.ModularRAGConfig(
+                        enable_graph=False,
+                        use_reranker=False,
+                        expand_to_parent=True,
+                        final_top_k=3,
+                    ),
+                    model="mock-llm",
+                )
+                sys_prompt = gen_mock.call_args.kwargs["system_prompt"]
+                self.assertIn("Parent Section", sys_prompt)
+                self.assertEqual(sys_prompt.count(sec1_children[0].parent_text), 1)
+
+        cmp_html = rt.render_context_strategy_comparison_svg(
+            [
+                {
+                    "strategy": "<script>bad</script>",
+                    "top_score": 0.72,
+                    "target_rank": 1,
+                    "context_chars": 400,
+                    "note": "ok",
+                }
+            ]
+        )
+        self.assertNotIn("<script>", cmp_html)
+        self.assertIn("&lt;script&gt;", cmp_html)
+
+    def test_graph_communities_and_global_mode(self) -> None:
+        comms = self.modular.graph_store.detect_communities()
+        self.assertGreaterEqual(len(comms), 2)
+        self.assertEqual(comms, self.modular.graph_store.detect_communities())
+        self.assertTrue(all(c.summary and c.source_chunk_ids for c in comms))
+
+        adv_ids = {
+            c.chunk_id
+            for c in self.chunks
+            if c.doc_source == "04_advanced_graph_modular_rag.md"
+        }
+        adv_comms = self.modular.graph_store.detect_communities(
+            allowed_chunk_ids=adv_ids
+        )
+        self.assertGreaterEqual(len(adv_comms), 1)
+        self.assertTrue(
+            all(
+                t.doc_source == "04_advanced_graph_modular_rag.md"
+                for c in adv_comms
+                for t in c.triples
+            )
+        )
+
+        global_hits = self.modular.graph_store.search_global(
+            "Summarize the main themes across all documents"
+        )
+        self.assertGreaterEqual(len(global_hits), 1)
+        self.assertTrue(all(0.0 < sc <= 0.65 for _, sc in global_hits))
+        self.assertEqual(
+            self.modular.graph_store.search_global(
+                "What temperature should sourdough bread be baked at in a Dutch oven?"
+            ),
+            [],
+        )
+
+        g_cfg = rt.ModularRAGConfig(
+            graph_mode="global",
+            expand_to_parent=True,
+            use_reranker=True,
+            final_top_k=3,
+        )
+        g_trace = self.modular.run(
+            "Summarize the main themes across all documents",
+            config=g_cfg,
+            model="educational-fallback",
+        )
+        self.assertGreaterEqual(len(g_trace.matched_communities), 1)
+        mermaid = rt.build_modular_rag_mermaid(
+            g_cfg, g_trace.expansion, g_trace.graph_result
+        )
+        self.assertIn("GraphRAG Global Communities", mermaid)
+        self.assertIn("Parent-Section Expansion", mermaid)
+
+        xss_comm = dataclasses.replace(comms[0], title="<script>alert(1)</script>")
+        comm_html = rt.render_graph_communities_svg([(xss_comm, 0.8)])
+        self.assertNotIn("<script>", comm_html)
+        self.assertIn("&lt;script&gt;", comm_html)
+
     def test_neural_embeddings_client_and_fallback(self) -> None:
         offline_client = rt.LlamaMacOSClient(base_url="http://127.0.0.1:9931")
         with mock.patch.object(

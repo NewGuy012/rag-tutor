@@ -237,7 +237,7 @@ def _(
             [
                 mo.md(
                     "**Global Community GraphRAG** partitions KG entities into hub-seeded thematic clusters and scores their summaries for corpus-wide questions "
-                    "(try typing: *\"Summarize the main themes across all documents\"*)."
+                    '(try typing: *"Summarize the main themes across all documents"*).'
                 ),
                 mo.Html(render_graph_communities_svg(_comm_res)),
                 mo.md(
@@ -595,9 +595,7 @@ def _(dept_options, mo):
     modular_alpha_ctl = mo.ui.slider(
         0.0, 1.0, step=0.1, value=0.7, label="Dense ↔ Sparse α:"
     )
-    modular_enable_graph_ctl = mo.ui.switch(
-        value=True, label="Enable GraphRAG"
-    )
+    modular_enable_graph_ctl = mo.ui.switch(value=True, label="Enable GraphRAG")
     modular_graph_mode_ctl = mo.ui.dropdown(
         options={
             "Local Triple BFS": "local",
@@ -609,9 +607,7 @@ def _(dept_options, mo):
     modular_parent_expand_ctl = mo.ui.switch(
         value=False, label="Expand to Parent Section"
     )
-    modular_rerank_ctl = mo.ui.switch(
-        value=True, label="Reranker Proxy (Stage-2)"
-    )
+    modular_rerank_ctl = mo.ui.switch(value=True, label="Reranker Proxy (Stage-2)")
     modular_dept_ctl = mo.ui.dropdown(
         options=dept_options,
         value="All Departments",

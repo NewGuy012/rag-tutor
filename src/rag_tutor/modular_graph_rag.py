@@ -297,7 +297,9 @@ class ModularRAGTrace:
     abstained: bool = False
     peak_confidence: float = 0.0
     abstention_threshold: float = 0.0
-    matched_communities: list[tuple[GraphCommunity, float]] = field(default_factory=list)
+    matched_communities: list[tuple[GraphCommunity, float]] = field(
+        default_factory=list
+    )
 
 
 class KnowledgeGraphStore:
@@ -502,8 +504,28 @@ class KnowledgeGraphStore:
                 if nxt not in owner:
                     owner[nxt] = cid
                     bfs.append((nxt, cid))
-        for ent in ranked_entities:
-            owner.setdefault(ent, 0)
+
+        # Group overflow disconnected components with a seeded community sharing their doc_source.
+        doc_to_comm: dict[str, int] = {}
+        ent_doc: dict[str, str] = {}
+        for t in triples:
+            ent_doc.setdefault(t.subject, t.doc_source)
+            ent_doc.setdefault(t.obj, t.doc_source)
+            if t.subject in owner:
+                doc_to_comm.setdefault(t.doc_source, owner[t.subject])
+        next_extra_cid = len(seeds)
+        for comp in components:
+            if any(ent in owner for ent in comp):
+                continue
+            comp_doc = ent_doc.get(comp[0], "")
+            if comp_doc in doc_to_comm:
+                target_cid = doc_to_comm[comp_doc]
+            else:
+                target_cid = next_extra_cid
+                doc_to_comm[comp_doc] = target_cid
+                next_extra_cid += 1
+            for ent in comp:
+                owner[ent] = target_cid
 
         grouped_triples: dict[int, list[KnowledgeTriple]] = defaultdict(list)
         grouped_entities: dict[int, set[str]] = defaultdict(set)
@@ -570,9 +592,7 @@ class KnowledgeGraphStore:
         q_tokens = set(tokenize(cleaned, stem=True, drop_stopwords=True))
         scored: list[tuple[float, float, GraphCommunity]] = []
         for comm in communities:
-            haystack = (
-                f"{comm.title} {' '.join(comm.entities)} {comm.summary}".lower()
-            )
+            haystack = f"{comm.title} {' '.join(comm.entities)} {comm.summary}".lower()
             c_tokens = set(tokenize(haystack, stem=True, drop_stopwords=True))
             overlap = len(q_tokens & c_tokens)
             ent_hits = sum(
@@ -897,7 +917,9 @@ class ModularRAGPipeline:
                         cand.sources.append(graph_source_label)
 
         for cand in candidates_by_id.values():
-            if not cand.parent_text and (src_ch := self.chunks_by_id.get(cand.chunk_id)):
+            if not cand.parent_text and (
+                src_ch := self.chunks_by_id.get(cand.chunk_id)
+            ):
                 cand.parent_text = src_ch.parent_text
 
         stage1_candidates = sorted(

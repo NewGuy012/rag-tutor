@@ -1291,9 +1291,7 @@ def build_modular_rag_mermaid(
 
     if config.enable_graph:
         if config.graph_mode == "global":
-            lines.append(
-                '    Pre --> Graph[("GraphRAG Global Communities")]'
-            )
+            lines.append('    Pre --> Graph[("GraphRAG Global Communities")]')
         else:
             n_triples = len(graph_result.matched_triples) if graph_result else 0
             lines.append(
