@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 from collections import Counter
@@ -65,6 +66,7 @@ class DuckDBChunkRecord:
     score: float
     department: str = "general"
     updated_year: int = 2026
+    parent_text: str = ""
 
 
 class DuckDBVectorStore:
@@ -104,6 +106,9 @@ class DuckDBVectorStore:
                 "lock_configuration": True,
             },
         )
+        self._bm25_cache: list[tuple[DuckDBChunkRecord, Counter[str], int]] | None = (
+            None
+        )
         try:
             self._init_schema()
         except Exception:
@@ -121,8 +126,10 @@ class DuckDBVectorStore:
                 char_length INTEGER,
                 department VARCHAR,
                 updated_year INTEGER,
+                parent_text VARCHAR DEFAULT '',
                 embedding FLOAT[{self.embedding_dim}]
             );
+            ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS parent_text VARCHAR DEFAULT '';
             """
         )
 
@@ -138,6 +145,7 @@ class DuckDBVectorStore:
     def clear(self) -> None:
         """Remove all rows from `rag_chunks`."""
         self.conn.execute("DELETE FROM rag_chunks;")
+        self._bm25_cache = None
 
     def _validate_vec(self, vec: list[float]) -> list[float]:
         if len(vec) != self.embedding_dim:
@@ -156,6 +164,7 @@ class DuckDBVectorStore:
             score=score,
             department=str(row[4]),
             updated_year=int(row[5]),
+            parent_text=str(row[6] or ""),
         )
 
     def index_chunks(self, chunks: Sequence[Chunk], replace: bool = True) -> int:
@@ -166,7 +175,7 @@ class DuckDBVectorStore:
             if len(cleaned := ch.text.strip()) >= MIN_CHUNK_CHARS
         ]
 
-        rows: list[tuple[int, str, str, str, int, str, int, list[float]]] = []
+        rows: list[tuple[int, str, str, str, int, str, int, str, list[float]]] = []
         if valid:
             vectors = embed_texts_batch(
                 [cleaned for _, cleaned in valid], self.embed_fn, self.embed_batch_fn
@@ -181,6 +190,7 @@ class DuckDBVectorStore:
                         len(cleaned),
                         ch.department,
                         int(ch.updated_year),
+                        ch.parent_text or "",
                         self._validate_vec(raw_vec),
                     )
                 )
@@ -195,12 +205,13 @@ class DuckDBVectorStore:
                         """
                         INSERT OR REPLACE INTO rag_chunks
                         (chunk_id, doc_source, section_title, chunk_text, char_length,
-                         department, updated_year, embedding)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                         department, updated_year, parent_text, embedding)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         rows,
                     )
                 self.conn.execute("COMMIT;")
+                self._bm25_cache = None
             except Exception:
                 self.conn.execute("ROLLBACK;")
                 raise
@@ -245,6 +256,40 @@ class DuckDBVectorStore:
         ]
         return {"departments": depts, "years": years}
 
+    def _get_bm25_cache(self) -> list[tuple[DuckDBChunkRecord, Counter[str], int]]:
+        if self._bm25_cache is None:
+            rows = self.conn.execute(
+                """
+                SELECT chunk_id, doc_source, section_title, chunk_text,
+                       department, updated_year, parent_text
+                FROM rag_chunks
+                ORDER BY chunk_id ASC;
+                """
+            ).fetchall()
+            self._bm25_cache = [
+                (self._row_to_record(row, 0.0), cnt, sum(cnt.values()))
+                for row in rows
+                for cnt in (Counter(tokenize(str(row[3]), stem=False)),)
+            ]
+        return self._bm25_cache
+
+    def get_chunks(self) -> list[Chunk]:
+        """Return indexed rows reconstructed as `Chunk` objects (ordered by `chunk_id`)."""
+        return [
+            Chunk(
+                chunk_id=rec.chunk_id,
+                doc_source=rec.doc_source,
+                section_title=rec.section_title,
+                text=rec.text,
+                start_char=0,
+                end_char=len(rec.text),
+                department=rec.department,
+                updated_year=rec.updated_year,
+                parent_text=rec.parent_text,
+            )
+            for rec, _, _ in self._get_bm25_cache()
+        ]
+
     def build_filtered_vector_sql(
         self,
         department: str | None = None,
@@ -259,7 +304,7 @@ class DuckDBVectorStore:
         limit_clause = "\nLIMIT ?;" if limit else ";"
         sql = (
             "SELECT chunk_id, doc_source, section_title, chunk_text,\n"
-            "       department, updated_year,\n"
+            "       department, updated_year, parent_text,\n"
             f"       array_cosine_similarity(embedding, ?::FLOAT[{self.embedding_dim}]) AS vector_score\n"
             "FROM rag_chunks\n"
             f"{where_sql}\n"
@@ -293,7 +338,7 @@ class DuckDBVectorStore:
         rows = self.conn.execute(sql, exec_params).fetchall()
         return [
             self._row_to_record(
-                r, float(r[6]) if r[6] is not None and math.isfinite(r[6]) else 0.0
+                r, float(r[7]) if r[7] is not None and math.isfinite(r[7]) else 0.0
             )
             for r in rows
         ]
@@ -307,7 +352,7 @@ class DuckDBVectorStore:
         department: str | None = None,
         min_year: int | None = None,
     ) -> list[DuckDBChunkRecord]:
-        """Compute Okapi BM25 (`BM25-K1-1.2`, `b=0.75`) in Python over DuckDB rows."""
+        """Compute Okapi BM25 (`BM25-K1-1.2`, `b=0.75`) over cached DuckDB chunk tokens."""
         query_terms = list(dict.fromkeys(tokenize(query, stem=False)))
         if not query_terms:
             return []
@@ -315,42 +360,34 @@ class DuckDBVectorStore:
         k1 = max(0.0, float(k1))
         b = clamp(float(b), 0.0, 1.0)
         limit = max(1, int(top_k)) if top_k is not None else None
-        where_sql, params = self._build_metadata_where(
-            department=department,
-            min_year=min_year,
-        )
-        rows = self.conn.execute(
-            f"""
-            SELECT chunk_id, doc_source, section_title, chunk_text,
-                   department, updated_year
-            FROM rag_chunks
-            {where_sql}
-            ORDER BY chunk_id ASC;
-            """,
-            params,
-        ).fetchall()
-        if not rows:
+        dept_active = bool(department and department != "all")
+        year_floor = int(min_year) if min_year is not None else None
+        entries = [
+            entry
+            for entry in self._get_bm25_cache()
+            if (not dept_active or entry[0].department == department)
+            and (year_floor is None or entry[0].updated_year >= year_floor)
+        ]
+        if not entries:
             return []
 
-        doc_counters = [Counter(tokenize(str(r[3]), stem=False)) for r in rows]
-        doc_lens = [sum(c.values()) for c in doc_counters]
-        total_docs = len(rows)
-        avg_dl = max(1.0, sum(doc_lens) / total_docs)
+        total_docs = len(entries)
+        avg_dl = max(1.0, sum(dl for _, _, dl in entries) / total_docs)
         idf_map = {
             qt: math.log(1.0 + (total_docs - n_q + 0.5) / (n_q + 0.5))
             for qt in query_terms
-            for n_q in (sum(1 for c in doc_counters if qt in c),)
+            for n_q in (sum(1 for _, c, _ in entries if qt in c),)
         }
 
         scored: list[DuckDBChunkRecord] = []
-        for row, tf_counter, dl in zip(rows, doc_counters, doc_lens):
+        for rec, tf_counter, dl in entries:
             dl_norm = k1 * (1.0 - b + b * (dl / avg_dl))
             bm25_val = sum(
                 idf_map[qt] * ((f * (k1 + 1.0)) / (f + dl_norm))
                 for qt in query_terms
                 if (f := tf_counter.get(qt, 0)) > 0
             )
-            scored.append(self._row_to_record(row, round(bm25_val, 5)))
+            scored.append(dataclasses.replace(rec, score=round(bm25_val, 5)))
 
         scored.sort(key=lambda item: (item.score, -item.chunk_id), reverse=True)
         return scored[:limit] if limit is not None else scored

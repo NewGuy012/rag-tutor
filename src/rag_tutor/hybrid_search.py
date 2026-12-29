@@ -39,6 +39,7 @@ class HybridSearchResult:
     fusion_score: float = 0.0
     department: str = "general"
     updated_year: int = 2026
+    parent_text: str = ""
 
 
 class HybridSearchEngine:
@@ -131,6 +132,7 @@ class HybridSearchEngine:
                     fusion_score=round(active_val, 6),
                     department=rec.department,
                     updated_year=rec.updated_year,
+                    parent_text=rec.parent_text,
                 )
             )
 

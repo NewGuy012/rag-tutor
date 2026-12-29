@@ -7,8 +7,8 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from .hybrid_search import HybridSearchResult
 from .scratch_rag import split_sentences, tokenize
 
 _NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
@@ -97,7 +97,7 @@ class CrossEncoderReranker:
     def rerank(
         self,
         query: str,
-        candidates: list[HybridSearchResult],
+        candidates: Sequence[Any],
         top_k: int = 3,
         min_score: float = 0.0,
     ) -> list[RerankedCandidate]:
@@ -105,7 +105,10 @@ class CrossEncoderReranker:
         top_k = max(1, int(top_k))
         scored: list[RerankedCandidate] = []
         for idx, cand in enumerate(candidates):
-            s1_rank = cand.final_rank if cand.final_rank > 0 else (idx + 1)
+            s1_rank = int(getattr(cand, "final_rank", 0) or (idx + 1))
+            s1_score = float(
+                getattr(cand, "fusion_score", getattr(cand, "combined_score", 0.0))
+            )
             ce_score, explanation = self.score_pair(query, cand.text)
             scored.append(
                 RerankedCandidate(
@@ -114,7 +117,7 @@ class CrossEncoderReranker:
                     section_title=cand.section_title,
                     text=cand.text,
                     stage1_rank=s1_rank,
-                    stage1_score=cand.fusion_score,
+                    stage1_score=s1_score,
                     rerank_score=ce_score,
                     stage2_rank=0,
                     rank_delta=0,

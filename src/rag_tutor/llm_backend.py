@@ -17,6 +17,9 @@ from typing import Any
 
 from .scratch_rag import (
     STOPWORDS,
+    build_rag_prompt,
+    clamp,
+    format_abstention_response,
     normalize_vector,
     split_sentences,
     tokenize,
@@ -26,6 +29,7 @@ DEFAULT_LLAMA_MACOS_URL = "http://localhost:9931"
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MAX_RESPONSE_BYTES = 4_194_304
 _MAX_CACHE_SIZE = 4096
+_MODELS_CACHE_TTL_SECONDS = 10.0
 _WS_COLLAPSE_RE = re.compile(r"\s+")
 
 
@@ -227,6 +231,7 @@ class LlamaMacOSClient:
             raise ValueError(f"Invalid loopback HTTP(S) base_url: {base_url!r}")
         self.base_url = cleaned_url
         self.timeout_seconds = max(0.5, float(timeout_seconds))
+        self._models_cache: tuple[float, list[str]] | None = None
 
     def _request_json(
         self,
@@ -264,12 +269,14 @@ class LlamaMacOSClient:
                     if isinstance(item, dict) and item.get("id")
                 }
             )
+            self._models_cache = (time.monotonic(), models)
             return (
                 True,
                 models,
                 f"Connected to Llama.app at {self.base_url} ({len(models)} model(s) found)",
             )
         except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
+            self._models_cache = None
             return (
                 False,
                 [],
@@ -284,6 +291,10 @@ class LlamaMacOSClient:
             return None
         if model and model != "auto":
             return model
+        if self._models_cache is not None:
+            ts, cached_models = self._models_cache
+            if time.monotonic() - ts <= _MODELS_CACHE_TTL_SECONDS:
+                return cached_models[0] if cached_models else None
         online, models, _ = self.check_health()
         return models[0] if (online and models) else None
 
@@ -396,17 +407,20 @@ class LlamaMacOSClient:
             texts, self._resolve_model(model), batch_size=batch_size
         )
 
-    def check_embeddings(self, model: str | None = None) -> tuple[bool, int, str]:
-        """Probe `POST /v1/embeddings` to check availability and vector dimension."""
+    def _probe_embeddings(
+        self, model: str | None = None
+    ) -> tuple[bool, int, str, str | None]:
+        """Probe `POST /v1/embeddings` and return `(ok, dim, status_msg, resolved_model)`."""
         if model == "educational-fallback":
             return (
                 False,
                 0,
                 "Offline educational mode selected; using 128-D local hash embeddings.",
+                None,
             )
         online, models, health_msg = self.check_health()
         if not online:
-            return False, 0, f"Neural embeddings unavailable ({health_msg})"
+            return False, 0, f"Neural embeddings unavailable ({health_msg})", None
         probe_model = (
             model if (model and model != "auto") else (models[0] if models else None)
         )
@@ -419,6 +433,7 @@ class LlamaMacOSClient:
                 True,
                 dim,
                 f"Connected to {self.base_url}/v1/embeddings ({dim}-D neural vectors)",
+                probe_model,
             )
         except (OSError, http.client.HTTPException, TypeError, ValueError) as exc:
             return (
@@ -429,7 +444,13 @@ class LlamaMacOSClient:
                     "Start llama-server with `--embedding` (or load an embedding GGUF) for neural vectors; "
                     "using 128-D local hash fallback."
                 ),
+                None,
             )
+
+    def check_embeddings(self, model: str | None = None) -> tuple[bool, int, str]:
+        """Probe `POST /v1/embeddings` to check availability and vector dimension."""
+        ok, dim, msg, _ = self._probe_embeddings(model=model)
+        return ok, dim, msg
 
     def generate(
         self,
@@ -497,6 +518,50 @@ class LlamaMacOSClient:
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
         )
 
+    def generate_grounded(
+        self,
+        query: str,
+        context_blocks: Sequence[tuple[str, float] | str],
+        retrieved_context: Sequence[str],
+        *,
+        peak_confidence: float,
+        abstention_threshold: float = 0.0,
+        cite_chunks: bool = False,
+        model: str | None = None,
+        enable_thinking: bool = False,
+        temperature: float = 0.2,
+        max_tokens: int = 512,
+    ) -> tuple[LLMGenerationResult, bool]:
+        """Apply optional abstention cutoff, build `<context>` prompt, and generate."""
+        threshold = clamp(float(abstention_threshold))
+        if threshold > 0.0 and peak_confidence < threshold:
+            return (
+                LLMGenerationResult(
+                    content=format_abstention_response(
+                        query, peak_confidence, threshold
+                    ),
+                    model="abstention-guardrail",
+                    backend="abstention-guardrail",
+                    latency_ms=0.0,
+                ),
+                True,
+            )
+        system_prompt, user_prompt = build_rag_prompt(
+            query, context_blocks, cite_chunks=cite_chunks
+        )
+        return (
+            self.generate(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                model=model,
+                enable_thinking=enable_thinking,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                retrieved_context=list(retrieved_context),
+            ),
+            False,
+        )
+
     @staticmethod
     def _synthesize_educational_response(
         user_prompt: str,
@@ -548,10 +613,13 @@ class LlamaEmbeddingEngine:
         self.model = model
         self._fallback = LocalEmbeddingEngine(dim=fallback_dim)
         self._cache: dict[str, list[float]] = {}
-        ok, detected_dim, msg = self.client.check_embeddings(model=model)
+        ok, detected_dim, msg, resolved_model = self.client._probe_embeddings(
+            model=model
+        )
         self.is_neural = ok
         self.dim = detected_dim if ok else self._fallback.dim
         self.status_message = msg
+        self._resolved_model = resolved_model
         self._fallback_for_dim = (
             LocalEmbeddingEngine(dim=self.dim)
             if self.dim >= 32 and self.dim != self._fallback.dim
@@ -587,7 +655,9 @@ class LlamaEmbeddingEngine:
         if missing:
             if self.is_neural:
                 try:
-                    vecs = self.client.embed_texts(missing, model=self.model)
+                    vecs = self.client._embed_with_selected_model(
+                        missing, self._resolved_model
+                    )
                     if any(len(vec) != self.dim for vec in vecs):
                         raise ValueError(
                             f"Neural embedding dimension mismatch: expected {self.dim}-D."
