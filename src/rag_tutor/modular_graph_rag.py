@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -13,13 +13,7 @@ from .duckdb_store import DuckDBVectorStore
 from .hybrid_search import HybridSearchEngine, HybridSearchResult
 from .llm_backend import LlamaMacOSClient, get_default_client
 from .reranker import CrossEncoderReranker
-from .scratch_rag import (
-    build_rag_prompt,
-    clamp,
-    compute_retrieval_confidence,
-    format_abstention_response,
-    tokenize,
-)
+from .scratch_rag import clamp, compute_retrieval_confidence, tokenize
 
 ExpansionMode = Literal["none", "multi_query", "hyde"]
 FusionMethod = Literal["rrf", "convex"]
@@ -285,6 +279,17 @@ class ModularCandidate:
 
 
 @dataclass
+class ModularRetrievalResult:
+    """Pre-abstention retrieval output shared by `ModularRAGPipeline` and evaluation."""
+
+    expansion: QueryExpansionResult
+    graph_result: GraphSearchResult
+    matched_communities: list[tuple[GraphCommunity, float]]
+    candidates: list[ModularCandidate]
+    peak_confidence: float
+
+
+@dataclass
 class ModularRAGTrace:
     """Execution trace across pre-retrieval, parallel retrieval, fusion, and refinement."""
 
@@ -535,10 +540,17 @@ class KnowledgeGraphStore:
             grouped_entities[cid].add(t.subject)
             grouped_entities[cid].add(t.obj)
 
-        raw_comms: list[GraphCommunity] = []
+        entries: list[
+            tuple[int, str, tuple[str, ...], tuple[KnowledgeTriple, ...]]
+        ] = []
         for cid, c_triples in grouped_triples.items():
             ents = tuple(sorted(grouped_entities[cid], key=lambda e: (-len(adj[e]), e)))
             title = f"{ents[0]} & {ents[1]}" if len(ents) >= 2 else ents[0]
+            entries.append((len(c_triples), title, ents, tuple(c_triples)))
+        entries.sort(key=lambda item: (-item[0], item[1]))
+
+        comms: list[GraphCommunity] = []
+        for i, (_, title, ents, c_triples) in enumerate(entries):
             docs = sorted({t.doc_source for t in c_triples})
             chunk_ids = tuple(sorted({t.source_chunk_id for t in c_triples}))
             key_links = "; ".join(
@@ -550,29 +562,17 @@ class KnowledgeGraphStore:
                 f"({len(c_triples)} relation(s) across {', '.join(docs)}). "
                 f"Key links: {key_links}."
             )
-            raw_comms.append(
+            comms.append(
                 GraphCommunity(
-                    community_id=cid + 1,
+                    community_id=i + 1,
                     title=title,
                     entities=ents,
-                    triples=tuple(c_triples),
+                    triples=c_triples,
                     source_chunk_ids=chunk_ids,
                     summary=summary,
                 )
             )
-
-        raw_comms.sort(key=lambda c: (-len(c.triples), c.title))
-        return [
-            GraphCommunity(
-                community_id=i + 1,
-                title=c.title,
-                entities=c.entities,
-                triples=c.triples,
-                source_chunk_ids=c.source_chunk_ids,
-                summary=c.summary,
-            )
-            for i, c in enumerate(raw_comms)
-        ]
+        return comms
 
     def search_global(
         self,
@@ -743,7 +743,7 @@ def _make_candidate(
         sources=list(sources),
         vector_score=src.vector_score if isinstance(src, HybridSearchResult) else 0.0,
         bm25_score=src.bm25_score if isinstance(src, HybridSearchResult) else 0.0,
-        parent_text=src.parent_text if isinstance(src, Chunk) else "",
+        parent_text=src.parent_text,
     )
 
 
@@ -753,7 +753,7 @@ class ModularRAGPipeline:
     def __init__(
         self,
         store: DuckDBVectorStore,
-        chunks: list[Chunk],
+        chunks: Sequence[Chunk] | None = None,
         hybrid_engine: HybridSearchEngine | None = None,
         graph_store: KnowledgeGraphStore | None = None,
         reranker: CrossEncoderReranker | None = None,
@@ -762,32 +762,31 @@ class ModularRAGPipeline:
         embed_fn: Callable[[str], list[float]] | None = None,
     ) -> None:
         self.store = store
-        self.chunks_by_id = {c.chunk_id: c for c in chunks}
+        resolved_chunks = list(chunks) if chunks is not None else store.get_chunks()
+        self.chunks_by_id = {c.chunk_id: c for c in resolved_chunks}
         self.hybrid_engine = hybrid_engine or HybridSearchEngine(store)
-        self.graph_store = graph_store or KnowledgeGraphStore(chunks)
+        self.graph_store = graph_store or KnowledgeGraphStore(resolved_chunks)
         self.reranker = reranker or CrossEncoderReranker()
         self.llm_client = llm_client or get_default_client()
         self.expander = expander or QueryExpander(self.llm_client)
         self.embed_fn = embed_fn or store.embed_fn
 
-    def run(
+    def retrieve(
         self,
         query: str,
         config: ModularRAGConfig | None = None,
         model: str | None = None,
-        enable_thinking: bool = False,
-    ) -> ModularRAGTrace:
-        """Execute the configured Modular RAG pipeline and return a full trace."""
+    ) -> ModularRetrievalResult:
+        """Execute expansion, parallel retrieval, fusion, reranking, and confidence scoring."""
         cfg = config or ModularRAGConfig()
         cleaned_query = query.strip()
         if not cleaned_query:
-            return ModularRAGTrace(
+            return ModularRetrievalResult(
                 expansion=QueryExpansionResult("none", []),
                 graph_result=GraphSearchResult([], [], {}),
-                final_candidates=[],
-                final_answer="Please enter a question to query the Modular RAG pipeline.",
-                llm_model_used="educational-fallback",
-                latency_ms=0.0,
+                matched_communities=[],
+                candidates=[],
+                peak_confidence=0.0,
             )
 
         alpha = clamp(float(cfg.alpha))
@@ -929,17 +928,18 @@ class ModularRAGPipeline:
         )[:stage1_k]
 
         if cfg.use_reranker and stage1_candidates:
-            for c in stage1_candidates:
-                c.rerank_score, _ = self.reranker.score_pair(cleaned_query, c.text)
-            final_candidates = sorted(
-                stage1_candidates,
-                key=lambda c: (c.rerank_score or 0.0, c.combined_score),
-                reverse=True,
-            )[:final_k]
+            by_id = {c.chunk_id: c for c in stage1_candidates}
+            reranked = self.reranker.rerank(
+                cleaned_query, stage1_candidates, top_k=final_k
+            )
+            final_candidates: list[ModularCandidate] = []
+            for item in reranked:
+                cand = by_id[item.chunk_id]
+                cand.rerank_score = item.rerank_score
+                final_candidates.append(cand)
         else:
             final_candidates = stage1_candidates[:final_k]
 
-        threshold = clamp(float(cfg.abstention_threshold))
         peak_confidence = max(
             (
                 compute_retrieval_confidence(
@@ -954,27 +954,29 @@ class ModularRAGPipeline:
             ),
             default=0.0,
         )
-        if threshold > 0.0 and peak_confidence < threshold:
-            return ModularRAGTrace(
-                expansion=expansion,
-                graph_result=graph_result,
-                final_candidates=[],
-                final_answer=format_abstention_response(
-                    cleaned_query, peak_confidence, threshold
-                ),
-                llm_model_used="abstention-guardrail",
-                latency_ms=0.0,
-                abstained=True,
-                peak_confidence=peak_confidence,
-                abstention_threshold=threshold,
-            )
+        return ModularRetrievalResult(
+            expansion=expansion,
+            graph_result=graph_result,
+            matched_communities=matched_communities,
+            candidates=final_candidates,
+            peak_confidence=peak_confidence,
+        )
 
+    @staticmethod
+    def build_context_blocks(
+        candidates: Sequence[ModularCandidate],
+        graph_result: GraphSearchResult,
+        matched_communities: Sequence[tuple[GraphCommunity, float]],
+        *,
+        expand_to_parent: bool = False,
+    ) -> tuple[list[str], list[str]]:
+        """Format retrieved chunks, optional parent sections, and graph summaries for prompting."""
         context_blocks: list[str] = []
         retrieved_ctx_texts: list[str] = []
         seen_parents: set[str] = set()
-        for c in final_candidates:
+        for c in candidates:
             parent_body = (c.parent_text or "").strip()
-            if cfg.expand_to_parent and parent_body:
+            if expand_to_parent and parent_body:
                 if parent_body in seen_parents:
                     continue
                 seen_parents.add(parent_body)
@@ -1001,25 +1003,75 @@ class ModularRAGPipeline:
                 for t, _ in graph_result.matched_triples[:6]
             )
             context_blocks.append(f"[Knowledge Graph Facts]\n{triple_summary}")
+        return context_blocks, retrieved_ctx_texts
 
-        system_prompt, user_prompt = build_rag_prompt(cleaned_query, context_blocks)
-        gen = self.llm_client.generate(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
+    def run(
+        self,
+        query: str,
+        config: ModularRAGConfig | None = None,
+        model: str | None = None,
+        enable_thinking: bool = False,
+    ) -> ModularRAGTrace:
+        """Execute the configured Modular RAG pipeline and return a full trace."""
+        cfg = config or ModularRAGConfig()
+        cleaned_query = query.strip()
+        if not cleaned_query:
+            return ModularRAGTrace(
+                expansion=QueryExpansionResult("none", []),
+                graph_result=GraphSearchResult([], [], {}),
+                final_candidates=[],
+                final_answer="Please enter a question to query the Modular RAG pipeline.",
+                llm_model_used="educational-fallback",
+                latency_ms=0.0,
+            )
+
+        ret = self.retrieve(cleaned_query, cfg, model=model)
+        threshold = clamp(float(cfg.abstention_threshold))
+        if threshold > 0.0 and ret.peak_confidence < threshold:
+            gen, abstained = self.llm_client.generate_grounded(
+                cleaned_query,
+                [],
+                [],
+                peak_confidence=ret.peak_confidence,
+                abstention_threshold=threshold,
+            )
+            return ModularRAGTrace(
+                expansion=ret.expansion,
+                graph_result=ret.graph_result,
+                final_candidates=[],
+                final_answer=gen.content,
+                llm_model_used=gen.model,
+                latency_ms=gen.latency_ms,
+                abstained=abstained,
+                peak_confidence=ret.peak_confidence,
+                abstention_threshold=threshold,
+                matched_communities=ret.matched_communities,
+            )
+
+        context_blocks, retrieved_ctx_texts = self.build_context_blocks(
+            ret.candidates,
+            ret.graph_result,
+            ret.matched_communities,
+            expand_to_parent=cfg.expand_to_parent,
+        )
+        gen, abstained = self.llm_client.generate_grounded(
+            cleaned_query,
+            context_blocks,
+            retrieved_ctx_texts,
+            peak_confidence=ret.peak_confidence,
+            abstention_threshold=threshold,
             model=model,
             enable_thinking=enable_thinking,
-            retrieved_context=retrieved_ctx_texts,
         )
-
         return ModularRAGTrace(
-            expansion=expansion,
-            graph_result=graph_result,
-            final_candidates=final_candidates,
+            expansion=ret.expansion,
+            graph_result=ret.graph_result,
+            final_candidates=ret.candidates,
             final_answer=gen.content,
             llm_model_used=gen.model,
             latency_ms=gen.latency_ms,
-            abstained=False,
-            peak_confidence=peak_confidence,
+            abstained=abstained,
+            peak_confidence=ret.peak_confidence,
             abstention_threshold=threshold,
-            matched_communities=matched_communities,
+            matched_communities=ret.matched_communities,
         )

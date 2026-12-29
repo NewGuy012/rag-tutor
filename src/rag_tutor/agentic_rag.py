@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from .hybrid_search import HybridSearchEngine
 from .llm_backend import LlamaMacOSClient, get_default_client
 from .reranker import CrossEncoderReranker, RerankedCandidate
-from .scratch_rag import build_rag_prompt, clamp, format_abstention_response
+from .scratch_rag import clamp
 
 
 @dataclass
@@ -185,7 +185,11 @@ class AgenticRAGPipeline:
                 retrieval_steps.append(retry_step)
                 max_score = max(max_score, retry_step.rerank_score)
             sufficiency_passed = max_score >= 0.45
-            sufficiency_note = "Triggered iterative BM25-weighted refinement lookup after low initial confidence."
+            sufficiency_note = (
+                f"BM25-weighted retry succeeded (peak Cross-Encoder score = {max_score:.3f})."
+                if sufficiency_passed
+                else f"BM25-weighted retry remained below 0.45 confidence (peak Cross-Encoder score = {max_score:.3f})."
+            )
         else:
             sufficiency_passed = True
             sufficiency_note = (
@@ -203,7 +207,21 @@ class AgenticRAGPipeline:
         peak_confidence = round(
             max((c.rerank_score for c in collected_by_id.values()), default=0.0), 4
         )
-        if threshold > 0.0 and peak_confidence < threshold:
+        context_blocks = [
+            f"[Chunk #{c.chunk_id} | {c.doc_source} > {c.section_title} | score={c.rerank_score:.3f}]\n{c.text}"
+            for c in final_chunks
+        ]
+        gen_result, abstained = self.llm_client.generate_grounded(
+            cleaned_query,
+            context_blocks,
+            [c.text for c in final_chunks],
+            peak_confidence=peak_confidence,
+            abstention_threshold=threshold,
+            cite_chunks=True,
+            model=model,
+            enable_thinking=enable_thinking,
+        )
+        if abstained:
             return AgenticTrace(
                 original_query=cleaned_query,
                 is_multi_hop=is_multi_hop,
@@ -215,30 +233,14 @@ class AgenticRAGPipeline:
                     f"{peak_confidence:.3f} < threshold {threshold:.2f}."
                 ),
                 final_context_chunks=[],
-                final_answer=format_abstention_response(
-                    cleaned_query, peak_confidence, threshold
-                ),
-                llm_model_used="abstention-guardrail",
-                latency_ms=0.0,
+                final_answer=gen_result.content,
+                llm_model_used=gen_result.model,
+                latency_ms=gen_result.latency_ms,
                 abstained=True,
                 peak_confidence=peak_confidence,
                 abstention_threshold=threshold,
             )
 
-        context_blocks = [
-            f"[Chunk #{c.chunk_id} | {c.doc_source} > {c.section_title} | score={c.rerank_score:.3f}]\n{c.text}"
-            for c in final_chunks
-        ]
-        system_prompt, user_prompt = build_rag_prompt(
-            cleaned_query, context_blocks, cite_chunks=True
-        )
-        gen_result = self.llm_client.generate(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            model=model,
-            enable_thinking=enable_thinking,
-            retrieved_context=[c.text for c in final_chunks],
-        )
         verifications, faith_score = self.verify_response(
             gen_result.content, final_chunks
         )

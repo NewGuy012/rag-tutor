@@ -8,19 +8,19 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
-from .chunker import Chunk, load_sample_markdown_corpus
+from .chunker import Chunk, contextualize_chunks, load_sample_markdown_corpus
 from .duckdb_store import DuckDBVectorStore
 from .hybrid_search import HybridSearchEngine
 from .llm_backend import LlamaMacOSClient, get_default_client, get_default_embedder
-from .reranker import CrossEncoderReranker
-from .scratch_rag import (
-    build_rag_prompt,
-    clamp,
-    compute_retrieval_confidence,
-    format_abstention_response,
-    sanitize_prompt_tags,
-    tokenize,
+from .modular_graph_rag import (
+    ExpansionMode,
+    GraphMode,
+    KnowledgeGraphStore,
+    ModularRAGConfig,
+    ModularRAGPipeline,
 )
+from .reranker import CrossEncoderReranker
+from .scratch_rag import clamp, sanitize_prompt_tags, tokenize
 
 _JUDGE_LINE_RE = re.compile(
     r"\b(grounded\w*|relev\w*)\b(?:\s*\([^)]*\))?\s*[:=\-\s]+([1-5](?:\.\d+)?)(?:/5)?\b",
@@ -58,6 +58,11 @@ class EvalPipelineConfig:
     stage1_k: int = 12
     top_k: int = 3
     abstention_threshold: float = 0.0
+    contextualize: bool = False
+    expansion_mode: ExpansionMode = "none"
+    enable_graph: bool = False
+    graph_mode: GraphMode = "local"
+    expand_to_parent: bool = False
 
 
 @dataclass
@@ -426,17 +431,18 @@ def evaluate_pipeline(
 ) -> EvalSummaryReport:
     """Evaluate a RAG pipeline configuration on retrieval, abstention, and RAG Triad."""
     owns_store = store is None
-    corpus_chunks = (
-        load_sample_markdown_corpus(
-            strategy=config.chunk_strategy,
-            chunk_size=config.chunk_size,
-            chunk_overlap=config.chunk_overlap,
-        )
-        if chunks is None
-        else list(chunks)
-    )
-
     if store is None:
+        corpus_chunks = (
+            load_sample_markdown_corpus(
+                strategy=config.chunk_strategy,
+                chunk_size=config.chunk_size,
+                chunk_overlap=config.chunk_overlap,
+            )
+            if chunks is None
+            else list(chunks)
+        )
+        if config.contextualize:
+            corpus_chunks = contextualize_chunks(corpus_chunks)
         if embed_fn is None:
             default_emb = get_default_embedder()
             active_embed_fn, active_dim = default_emb.embed, default_emb.dim
@@ -450,11 +456,23 @@ def evaluate_pipeline(
         active_store.index_chunks(corpus_chunks)
     else:
         active_store = store
+        corpus_chunks = (
+            list(chunks) if chunks is not None else active_store.get_chunks()
+        )
 
     try:
         hybrid = HybridSearchEngine(active_store)
         reranker = CrossEncoderReranker()
         client = llm_client or get_default_client()
+        pipeline = ModularRAGPipeline(
+            store=active_store,
+            chunks=corpus_chunks,
+            hybrid_engine=hybrid,
+            graph_store=None if config.enable_graph else KnowledgeGraphStore([]),
+            reranker=reranker,
+            llm_client=client,
+            embed_fn=active_store.embed_fn,
+        )
         gen_model = model if (run_generation and model) else "educational-fallback"
         threshold = clamp(float(config.abstention_threshold))
         top_k = max(1, int(config.top_k))
@@ -465,53 +483,35 @@ def evaluate_pipeline(
 
         for case in cases:
             t0 = time.perf_counter()
-            s1_pool = hybrid.search(
-                case.query,
-                top_k=stage1_k if config.use_reranker else top_k,
-                alpha=config.alpha,
-                rrf_k=config.rrf_k,
-                fusion_method=config.fusion_method,
+            mod_cfg = ModularRAGConfig(
+                expansion_mode=config.expansion_mode,
+                enable_dense_sparse=True,
+                enable_graph=config.enable_graph,
+                graph_mode=config.graph_mode,
+                expand_to_parent=config.expand_to_parent,
                 department=case.department,
                 min_year=case.min_year,
+                fusion_method=("convex" if config.fusion_method == "convex" else "rrf"),
+                alpha=config.alpha,
+                rrf_k=config.rrf_k,
+                use_reranker=config.use_reranker,
+                stage1_k=stage1_k if config.use_reranker else top_k,
+                final_top_k=top_k,
+                abstention_threshold=threshold,
             )
-
-            if config.use_reranker and s1_pool:
-                reranked = reranker.rerank(case.query, s1_pool, top_k=top_k)
-                candidates = [
-                    (
-                        item.doc_source,
-                        item.section_title,
-                        item.text,
-                        compute_retrieval_confidence(rerank_score=item.rerank_score),
-                    )
-                    for item in reranked
-                ]
-            else:
-                candidates = [
-                    (
-                        item.doc_source,
-                        item.section_title,
-                        item.text,
-                        compute_retrieval_confidence(
-                            vector_score=item.vector_score,
-                            bm25_score=item.bm25_score,
-                            query=case.query,
-                            chunk_text=item.text,
-                        ),
-                    )
-                    for item in s1_pool[:top_k]
-                ]
-
-            peak_conf = round(max((c[3] for c in candidates), default=0.0), 4)
-            abstained = threshold > 0.0 and peak_conf < threshold
+            ret = pipeline.retrieve(case.query, mod_cfg, model=gen_model)
+            candidates = ret.candidates
+            peak_conf = round(ret.peak_confidence, 4)
 
             # Compute un-gated base recall so threshold sweeps can plot retention curves cleanly.
             total_groups = max(1, len(case.expected_evidence_groups))
             covered_groups: set[int] = set()
             rels: list[float] = []
             first_hit_rank: int | None = None
-            for idx, (doc_src, sec_title, txt, _) in enumerate(candidates):
-                matched = _chunk_matches_case(doc_src, sec_title, txt, case)
+            for idx, cand in enumerate(candidates):
+                matched = _chunk_matches_case(
+                    cand.doc_source, cand.section_title, cand.text, case
+                )
                 if matched:
                     if first_hit_rank is None:
                         first_hit_rank = idx + 1
@@ -525,15 +525,28 @@ def evaluate_pipeline(
                 if case.should_abstain
                 else round(len(covered_groups) / total_groups, 4)
             )
+            context_blocks, context_texts = pipeline.build_context_blocks(
+                candidates,
+                ret.graph_result,
+                ret.matched_communities,
+                expand_to_parent=config.expand_to_parent,
+            )
+            gen_res, abstained = client.generate_grounded(
+                case.query,
+                context_blocks,
+                context_texts,
+                peak_confidence=peak_conf,
+                abstention_threshold=threshold,
+                model=gen_model,
+                enable_thinking=False,
+                max_tokens=220,
+            )
+            answer_text = gen_res.content
 
             if abstained:
                 recall = rr = ndcg = 0.0
                 ctx_prec = 1.0 if case.should_abstain else 0.0
                 first_hit_rank = None
-                context_texts: list[str] = []
-                answer_text = format_abstention_response(
-                    case.query, peak_conf, threshold
-                )
                 groundedness = 1.0
                 answer_rel = _score_deterministic_answer_relevance(
                     case, answer_text, abstained=True
@@ -555,18 +568,6 @@ def evaluate_pipeline(
                     if case.should_abstain
                     else (round(sum(rels) / len(candidates), 4) if candidates else 0.0)
                 )
-                context_texts = [c[2] for c in candidates]
-                sys_p, usr_p = build_rag_prompt(
-                    case.query, [(c[2], c[3]) for c in candidates]
-                )
-                answer_text = client.generate(
-                    system_prompt=sys_p,
-                    user_prompt=usr_p,
-                    model=gen_model,
-                    enable_thinking=False,
-                    max_tokens=220,
-                    retrieved_context=context_texts,
-                ).content
                 judged = (
                     _llm_judge_triad(
                         client, gen_model, case, context_texts, answer_text
