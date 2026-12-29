@@ -76,6 +76,17 @@ class TestRAGTutor(unittest.TestCase):
         self.assertIn("&lt;img", md_safe)
         self.assertNotIn("javascript:", md_safe.lower())
         self.assertIn("blocked:", md_safe)
+        self.assertEqual(
+            rt.escape_md_cell("<b>a | b</b>"), "&lt;b&gt;a \\| b&lt;/b&gt;"
+        )
+        self.assertEqual(rt.quote_markdown("<x>\n\ny"), "> &lt;x&gt;\n>\n> y")
+        cards_html = rt.render_chunk_cards_html(
+            [Chunk(1, "a.md", "<script>s</script>", "<b>body</b>", 0, 11)],
+            show_offsets=True,
+        )
+        self.assertNotIn("<script>", cards_html)
+        self.assertIn("&lt;script&gt;", cards_html)
+        self.assertIn("chars 0..11", cards_html)
 
         emb32 = rt.LocalEmbeddingEngine(dim=32).embed("DuckDB vector embeddings")
         self.assertEqual(len(emb32), 32)
@@ -174,6 +185,70 @@ class TestRAGTutor(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 self.store.run_custom_sql(unsafe_sql)
+
+        # parent_text round-trip and BM25 cache invalidation across replace/clear.
+        with rt.DuckDBVectorStore(
+            embedding_dim=4, embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0]
+        ) as cache_store:
+            cache_store.index_chunks(
+                [
+                    Chunk(
+                        1,
+                        "a.md",
+                        "Sec",
+                        "alpha unique token phrase",
+                        0,
+                        25,
+                        parent_text="Full parent section for alpha.",
+                    )
+                ]
+            )
+            self.assertEqual(
+                cache_store.search_vector("alpha", top_k=1)[0].parent_text,
+                "Full parent section for alpha.",
+            )
+            self.assertEqual(
+                rt.HybridSearchEngine(cache_store)
+                .search("alpha", top_k=1)[0]
+                .parent_text,
+                "Full parent section for alpha.",
+            )
+            self.assertEqual(
+                cache_store.get_chunks()[0].parent_text,
+                "Full parent section for alpha.",
+            )
+            self.assertGreater(cache_store.search_bm25("alpha", top_k=1)[0].score, 0.0)
+            cache_store.index_chunks(
+                [Chunk(2, "b.md", "Sec2", "beta replacement token phrase", 0, 29)],
+                replace=True,
+            )
+            self.assertEqual(cache_store.search_bm25("alpha", top_k=1)[0].score, 0.0)
+            self.assertGreater(cache_store.search_bm25("beta", top_k=1)[0].score, 0.0)
+            cache_store.clear()
+            self.assertEqual(cache_store.search_bm25("beta", top_k=1), [])
+            self.assertEqual(cache_store.get_chunks(), [])
+
+        # Legacy persistent table without parent_text migrates on open.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            import duckdb
+
+            legacy_path = str(Path(tmpdir) / "legacy.duckdb")
+            conn = duckdb.connect(legacy_path)
+            conn.execute(
+                "CREATE TABLE rag_chunks (chunk_id INTEGER PRIMARY KEY, doc_source VARCHAR, "
+                "section_title VARCHAR, chunk_text VARCHAR, char_length INTEGER, "
+                "department VARCHAR, updated_year INTEGER, embedding FLOAT[4]);"
+            )
+            conn.execute(
+                "INSERT INTO rag_chunks VALUES (1, 'old.md', 'S', 'legacy chunk text here', 22, 'general', 2025, [1,0,0,0]);"
+            )
+            conn.close()
+            with rt.DuckDBVectorStore(
+                db_path=legacy_path,
+                embedding_dim=4,
+                embed_fn=lambda _: [1.0, 0.0, 0.0, 0.0],
+            ) as migrated:
+                self.assertEqual(migrated.get_chunks()[0].parent_text, "")
 
     def test_hybrid_rerank_agentic_and_ssrf_guard(self) -> None:
         self.assertEqual(self.hybrid.search("  "), [])
@@ -380,6 +455,19 @@ class TestRAGTutor(unittest.TestCase):
         self.assertGreater(
             len(sec1_children[0].parent_text), len(sec1_children[0].text)
         )
+        dispatched = rt.chunk_document(
+            sample,
+            strategy="parent_child",
+            chunk_size=140,
+            chunk_overlap=25,
+            doc_source="alpha_spec.md",
+        )
+        self.assertEqual(dispatched, children)
+        corpus_pc = rt.load_sample_markdown_corpus(
+            strategy="parent_child", chunk_size=220, chunk_overlap=40
+        )
+        self.assertTrue(any("(Child 1)" in c.section_title for c in corpus_pc))
+        self.assertTrue(all(c.parent_text for c in corpus_pc))
 
         ctx_once = rt.contextualize_chunks(children)
         ctx_twice = rt.contextualize_chunks(ctx_once)
@@ -506,6 +594,22 @@ class TestRAGTutor(unittest.TestCase):
         self.assertIn("GraphRAG Global Communities", mermaid)
         self.assertIn("Parent-Section Expansion", mermaid)
 
+        # Store-only initialization + preserving matched_communities on global abstention.
+        store_only_mod = rt.ModularRAGPipeline(store=self.store, llm_client=self.client)
+        abstained_global = store_only_mod.run(
+            "Summarize the main themes across all documents",
+            config=rt.ModularRAGConfig(graph_mode="global", abstention_threshold=0.99),
+            model="educational-fallback",
+        )
+        self.assertTrue(abstained_global.abstained)
+        self.assertEqual(abstained_global.final_candidates, [])
+        self.assertGreaterEqual(len(abstained_global.matched_communities), 1)
+        pre_ret = store_only_mod.retrieve(
+            "Summarize the main themes across all documents",
+            config=rt.ModularRAGConfig(graph_mode="global", abstention_threshold=0.99),
+        )
+        self.assertGreaterEqual(len(pre_ret.candidates), 1)
+
         xss_comm = dataclasses.replace(comms[0], title="<script>alert(1)</script>")
         comm_html = rt.render_graph_communities_svg([(xss_comm, 0.8)])
         self.assertNotIn("<script>", comm_html)
@@ -531,11 +635,14 @@ class TestRAGTutor(unittest.TestCase):
 
         online_client = rt.LlamaMacOSClient(base_url="http://localhost:9931")
         calls: list[list[str]] = []
+        model_probes = 0
         fail_next_embed = False
         wrong_dim_next = False
 
         def fake_request(path: str, timeout: float, payload=None):
+            nonlocal model_probes
             if path == "/v1/models":
+                model_probes += 1
                 return {"data": [{"id": "nomic-embed-text"}]}
             if path == "/v1/embeddings":
                 if fail_next_embed:
@@ -588,6 +695,7 @@ class TestRAGTutor(unittest.TestCase):
                 self.assertEqual(v1, neural.embed("DuckDB vectors"))
                 self.assertAlmostEqual(rt.vector_norm(v1), 1.0, places=5)
                 self.assertEqual(len(calls), calls_before)
+                self.assertEqual(model_probes, 1)
 
             wrong_dim_next = True
             drift_vec = neural.embed("drift query")
@@ -660,6 +768,25 @@ class TestRAGTutor(unittest.TestCase):
         self.assertEqual(abstained_agent.llm_model_used, "abstention-guardrail")
         self.assertIn("Abstain", rt.build_agentic_mermaid_diagram(abstained_agent))
 
+        low_conf_agent = self.agent.run(
+            ooc_query, model="educational-fallback", abstention_threshold=0.0
+        )
+        self.assertFalse(low_conf_agent.sufficiency_passed)
+        self.assertIn("remained below 0.45", low_conf_agent.sufficiency_note)
+
+        with mock.patch.object(
+            self.client, "generate", side_effect=AssertionError("must not call LLM")
+        ):
+            gated_res, was_abstained = self.client.generate_grounded(
+                ooc_query,
+                ["ctx"],
+                ["ctx"],
+                peak_confidence=0.1,
+                abstention_threshold=0.5,
+            )
+            self.assertTrue(was_abstained)
+            self.assertEqual(gated_res.backend, "abstention-guardrail")
+
         ok_agent = self.agent.run(
             "What causes ERR-VEC-768?",
             model="educational-fallback",
@@ -712,6 +839,28 @@ class TestRAGTutor(unittest.TestCase):
         self.assertEqual(prod.true_refusal_rate, 1.0)
         self.assertEqual(prod.false_refusal_rate, 0.0)
         self.assertEqual(prod.abstention_accuracy, 1.0)
+
+        # Store-only eval and modular/contextual/parent-child flags.
+        store_only_rep = rt.evaluate_pipeline(
+            configs[-1], cases=rt.DEFAULT_EVAL_BENCHMARK[:3], store=self.store
+        )
+        self.assertEqual(len(store_only_rep.case_results), 3)
+        adv_rep = rt.evaluate_pipeline(
+            rt.EvalPipelineConfig(
+                name="Advanced",
+                chunk_strategy="parent_child",
+                chunk_size=260,
+                chunk_overlap=40,
+                contextualize=True,
+                expansion_mode="hyde",
+                enable_graph=True,
+                expand_to_parent=True,
+                abstention_threshold=0.38,
+            ),
+            cases=rt.DEFAULT_EVAL_BENCHMARK[:3],
+        )
+        self.assertEqual(len(adv_rep.case_results), 3)
+        self.assertGreater(adv_rep.recall_at_k, 0.0)
 
         sweep = rt.sweep_abstention_thresholds(prod)
         self.assertGreaterEqual(len(sweep), 6)
@@ -898,6 +1047,19 @@ class TestDocumentIngestion(unittest.TestCase):
         self.assertEqual(by_name["Docling HybridChunker"].intact_tables, 1)
         self.assertEqual(by_name["Docling HybridChunker"].split_tables, 0)
         self.assertGreaterEqual(by_name["Fixed-Character Window"].split_tables, 1)
+
+        fenced_md = (
+            "# Code Section\n\n"
+            "```python\nline_one = 1\n\nline_two = 2\n```\n\n"
+            "Trailing paragraph with enough text."
+        )
+        fenced_chunks = ingestor._chunk_table_atomic_fallback(
+            fenced_md, max_tokens=60, doc_source="code.md"
+        )
+        self.assertTrue(
+            any("line_one = 1\n\nline_two = 2" in c.text for c in fenced_chunks)
+        )
+        self.assertTrue(all(c.parent_text for c in fenced_chunks))
 
         with rt.DuckDBVectorStore() as st:
             st.index_chunks(list(by_name["Docling HybridChunker"].chunks))
