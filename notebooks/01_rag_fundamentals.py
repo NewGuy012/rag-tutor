@@ -23,9 +23,11 @@ def _():
         build_rag_prompt,
         cosine_similarity,
         dot_product,
+        escape_md_cell,
         get_default_client,
         get_default_embedder,
         load_ev_facts,
+        quote_markdown,
         render_2d_compass_svg,
         render_embedding_barcode_svg,
         render_embedding_space_2d_svg,
@@ -36,26 +38,19 @@ def _():
     embedder = get_default_embedder()
     ev_facts = load_ev_facts()
 
-    def quote_md(text: str) -> str:
-        return (
-            "\n".join(
-                f"> {line}" if line else ">" for line in html.escape(text).splitlines()
-            )
-            or "> "
-        )
-
     return (
         SimpleVectorDB,
         build_rag_prompt,
         cosine_similarity,
         dot_product,
         embedder,
+        escape_md_cell,
         ev_facts,
         html,
         llm_client,
         math,
         mo,
-        quote_md,
+        quote_markdown,
         render_2d_compass_svg,
         render_embedding_barcode_svg,
         render_embedding_space_2d_svg,
@@ -151,7 +146,7 @@ def _(
     llm_client,
     mo,
     model_dropdown,
-    quote_md,
+    quote_markdown,
     thinking_toggle,
 ):
     _q_text, _fact_context = hallucination_query_picker.value
@@ -176,7 +171,7 @@ def _(
     _no_rag_card = mo.callout(
         mo.md(
             "**❌ Without RAG (Parametric Memory Only)**\n\n"
-            "*Context Injected:* `None`\n\n" + quote_md(_no_rag_res.content)
+            "*Context Injected:* `None`\n\n" + quote_markdown(_no_rag_res.content)
         ),
         kind="warn",
     )
@@ -184,7 +179,7 @@ def _(
         mo.md(
             "**✅ With RAG (Grounded Context Injected)**\n\n"
             f"*Verified Fact:* `{html.escape(_fact_context)}`\n\n"
-            + quote_md(_with_rag_res.content)
+            + quote_markdown(_with_rag_res.content)
         ),
         kind="success",
     )
@@ -331,6 +326,7 @@ def _(mo):
 def _(
     build_rag_prompt,
     embedder,
+    escape_md_cell,
     ev_embedding_map,
     ev_embeddings,
     ev_facts,
@@ -339,7 +335,7 @@ def _(
     llm_client,
     mo,
     model_dropdown,
-    quote_md,
+    quote_markdown,
     render_embedding_barcode_svg,
     render_embedding_space_2d_svg,
     scratch_db,
@@ -380,7 +376,7 @@ def _(
         )
 
     _rows_md = "\n".join(
-        f"| **#{idx + 1}** | `{score:.4f}` | {html.escape(chunk).replace('|', '\\|')} |"
+        f"| **#{idx + 1}** | `{score:.4f}` | {escape_md_cell(chunk)} |"
         for idx, (chunk, score) in enumerate(_retrieved)
     )
 
@@ -403,7 +399,7 @@ def _(
         }
     )
 
-    _ans_quoted = quote_md(_gen.content)
+    _ans_quoted = quote_markdown(_gen.content)
 
     mo.vstack(
         [

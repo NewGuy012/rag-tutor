@@ -23,8 +23,10 @@ def _():
         DuckDBVectorStore,
         HybridSearchEngine,
         build_agentic_mermaid_diagram,
+        escape_md_cell,
         get_default_client,
         load_sample_markdown_corpus,
+        quote_markdown,
         render_cross_attention_heatmap_svg,
         render_faithfulness_audit_svg,
         render_hybrid_rrf_svg,
@@ -47,10 +49,12 @@ def _():
     return (
         agentic_pipeline,
         build_agentic_mermaid_diagram,
+        escape_md_cell,
         html,
         hybrid_engine,
         llm_client,
         mo,
+        quote_markdown,
         render_cross_attention_heatmap_svg,
         render_faithfulness_audit_svg,
         render_hybrid_rrf_svg,
@@ -130,6 +134,7 @@ def _(mo):
 
 @app.cell
 def _(
+    escape_md_cell,
     html,
     hybrid_alpha_slider,
     hybrid_engine,
@@ -151,7 +156,7 @@ def _(
     )
 
     _rows = "\n".join(
-        f"| **#{r.final_rank}** | `{r.rrf_score:.5f}` | #{r.vector_rank} (`{r.vector_score:.3f}`) | #{r.bm25_rank} (`{r.bm25_score:.2f}`) | `{html.escape(r.doc_source)}` > **{html.escape(r.section_title).replace('|', '\\|')}** | {html.escape(r.text[:110].replace(chr(10), ' ')).replace('|', '\\|')}... |"
+        f"| **#{r.final_rank}** | `{r.rrf_score:.5f}` | #{r.vector_rank} (`{r.vector_score:.3f}`) | #{r.bm25_rank} (`{r.bm25_score:.2f}`) | `{html.escape(r.doc_source)}` > **{escape_md_cell(r.section_title)}** | {escape_md_cell(r.text[:110].replace(chr(10), ' '))}... |"
         for r in _hybrid_results
     )
 
@@ -243,6 +248,7 @@ def _(mo):
 
 @app.cell
 def _(
+    escape_md_cell,
     html,
     hybrid_engine,
     mo,
@@ -293,7 +299,7 @@ def _(
         else:
             _shift_badge = f"⚪ **Unchanged** (#{_item.stage1_rank})"
         _rerank_rows.append(
-            f"| **#{_item.stage2_rank}** | {_shift_badge} | `{_item.rerank_score:.4f}` | `{html.escape(_item.doc_source)}` > **{html.escape(_item.section_title).replace('|', '\\|')}** | _{html.escape(_item.explanation).replace('|', '\\|')}_ |"
+            f"| **#{_item.stage2_rank}** | {_shift_badge} | `{_item.rerank_score:.4f}` | `{html.escape(_item.doc_source)}` > **{escape_md_cell(_item.section_title)}** | _{escape_md_cell(_item.explanation)}_ |"
         )
 
     mo.vstack(
@@ -337,9 +343,11 @@ def _(
     agentic_pipeline,
     agentic_query_input,
     build_agentic_mermaid_diagram,
+    escape_md_cell,
     html,
     mo,
     model_dropdown,
+    quote_markdown,
     render_faithfulness_audit_svg,
     thinking_toggle,
 ):
@@ -353,7 +361,7 @@ def _(
     _audit_html = render_faithfulness_audit_svg(_trace)
 
     _step_rows = "\n".join(
-        f"| **Step {s.step_number}** | `{html.escape(s.sub_query).replace('|', '\\|')}` | {html.escape(s.reason)} | **Chunk #{s.top_chunk_id}** (`{html.escape(s.top_doc_source)}` > {html.escape(s.top_section).replace('|', '\\|')}) | `{s.rerank_score:.3f}` |"
+        f"| **Step {s.step_number}** | `{escape_md_cell(s.sub_query)}` | {html.escape(s.reason)} | **Chunk #{s.top_chunk_id}** (`{html.escape(s.top_doc_source)}` > {escape_md_cell(s.top_section)}) | `{s.rerank_score:.3f}` |"
         for s in _trace.retrieval_steps
     )
 
@@ -372,13 +380,7 @@ def _(
         label="AgenticTrace",
     )
 
-    _ans_quoted = (
-        "\n".join(
-            f"> {line}" if line else ">"
-            for line in html.escape(_trace.final_answer).splitlines()
-        )
-        or "> "
-    )
+    _ans_quoted = quote_markdown(_trace.final_answer)
 
     mo.vstack(
         [

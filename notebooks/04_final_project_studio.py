@@ -46,6 +46,7 @@ def _():
     local_store = DuckDBVectorStore(
         embedding_dim=local_embedder.dim, embed_fn=local_embedder.embed
     )
+    neural_store_ref: list[DuckDBVectorStore | None] = [None]
     llm_client = get_default_client()
     base_corpus = load_sample_markdown_corpus(
         strategy="markdown", chunk_size=480, chunk_overlap=70
@@ -71,6 +72,7 @@ def _():
         local_embedder,
         local_store,
         mo,
+        neural_store_ref,
         render_ab_arena_comparison_svg,
         render_chunk_timeline_svg,
         reranker,
@@ -232,6 +234,7 @@ def _(
     llm_client,
     local_embedder,
     local_store,
+    neural_store_ref,
     render_chunk_timeline_svg,
     reranker,
     resolve_embedder,
@@ -272,13 +275,24 @@ def _(
 
     scratch_db = SimpleVectorDB()
     scratch_db.index_chunks([_c.text for _c in combined_chunks], active_embedder.embed)
-    _store = (
-        DuckDBVectorStore(
-            embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
-        )
-        if getattr(active_embedder, "is_neural", False)
-        else local_store
-    )
+    if getattr(active_embedder, "is_neural", False):
+        _existing = neural_store_ref[0]
+        if _existing is None or _existing.embedding_dim != active_embedder.dim:
+            if _existing is not None:
+                _existing.close()
+            _existing = DuckDBVectorStore(
+                embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
+            )
+            neural_store_ref[0] = _existing
+        else:
+            _existing.embed_fn = active_embedder.embed
+            _existing.embed_batch_fn = getattr(active_embedder, "embed_batch", None)
+        _store = _existing
+    else:
+        if neural_store_ref[0] is not None:
+            neural_store_ref[0].close()
+            neural_store_ref[0] = None
+        _store = local_store
     _store.index_chunks(combined_chunks, replace=True)
     active_hybrid = HybridSearchEngine(_store)
     active_modular = ModularRAGPipeline(

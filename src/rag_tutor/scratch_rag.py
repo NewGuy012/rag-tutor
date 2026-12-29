@@ -219,6 +219,21 @@ def sanitize_prompt_tags(text: str) -> str:
     )
 
 
+def escape_md_cell(text: str) -> str:
+    """HTML-escape text and escape Markdown pipe delimiters for table cells."""
+    return html.escape(str(text)).replace("|", r"\|")
+
+
+def quote_markdown(text: str) -> str:
+    """HTML-escape text and format it as a safe Markdown blockquote."""
+    return (
+        "\n".join(
+            f"> {line}" if line else ">" for line in html.escape(text).splitlines()
+        )
+        or "> "
+    )
+
+
 def sanitize_markdown_preview(text: str) -> str:
     """Escape raw HTML and neutralize unsafe link schemes for safe Markdown display."""
     escaped = html.escape(text, quote=False)

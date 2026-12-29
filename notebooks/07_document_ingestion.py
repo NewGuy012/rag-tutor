@@ -22,12 +22,12 @@ def _():
         CrossEncoderReranker,
         DoclingNotInstalledError,
         DuckDBVectorStore,
-        HybridSearchEngine,
         IngestionOptions,
         IngestionValidationError,
+        ModularRAGConfig,
+        ModularRAGPipeline,
         audit_chunking_strategies,
         build_ingestion_pipeline_mermaid,
-        build_rag_prompt,
         chunk_document,
         extract_markdown_tables,
         get_default_client,
@@ -39,6 +39,7 @@ def _():
         list_sample_ingest_files,
         load_sample_ingestion,
         render_ab_arena_comparison_svg,
+        render_chunk_cards_html,
         render_chunk_timeline_svg,
         render_ingestion_audit_svg,
         sanitize_markdown_preview,
@@ -56,12 +57,12 @@ def _():
         OCR_INSTALL_HINT,
         DoclingNotInstalledError,
         DuckDBVectorStore,
-        HybridSearchEngine,
         IngestionOptions,
         IngestionValidationError,
+        ModularRAGConfig,
+        ModularRAGPipeline,
         audit_chunking_strategies,
         build_ingestion_pipeline_mermaid,
-        build_rag_prompt,
         chunk_document,
         docling_ok,
         docling_ver,
@@ -74,6 +75,7 @@ def _():
         mo,
         ocr_ok,
         render_ab_arena_comparison_svg,
+        render_chunk_cards_html,
         render_chunk_timeline_svg,
         render_ingestion_audit_svg,
         reranker,
@@ -211,11 +213,11 @@ def _(ingested_doc, mo):
 def _(
     DOCLING_INSTALL_HINT,
     DuckDBVectorStore,
-    HybridSearchEngine,
+    ModularRAGConfig,
+    ModularRAGPipeline,
     OCR_INSTALL_HINT,
     audit_chunking_strategies,
     build_ingestion_pipeline_mermaid,
-    build_rag_prompt,
     chunk_document,
     chunk_overlap_ctl,
     chunk_size_ctl,
@@ -238,6 +240,7 @@ def _(
     query_input,
     rag_strategy_ctl,
     render_ab_arena_comparison_svg,
+    render_chunk_cards_html,
     render_chunk_timeline_svg,
     render_ingestion_audit_svg,
     reranker,
@@ -276,28 +279,33 @@ def _(
             embedding_dim=embedder.dim, embed_fn=embedder.embed
         ) as _st:
             _st.index_chunks(chunks, replace=True)
-            _s1 = HybridSearchEngine(_st).search(_q, top_k=8, alpha=0.45)
-            _reranked = reranker.rerank(_q, _s1, top_k=3)
-        _ctx = [
-            f"[Chunk #{c.chunk_id} | {c.section_title}]\n{c.text}" for c in _reranked
-        ]
-        _sys, _usr = build_rag_prompt(_q, _ctx, cite_chunks=True)
-        _ans = llm_client.generate(
-            system_prompt=_sys,
-            user_prompt=_usr,
-            model=model_dropdown.value,
-            enable_thinking=thinking_toggle.value,
-            retrieved_context=[c.text for c in _reranked],
-        )
-        return _reranked, _ans.content
+            _trace = ModularRAGPipeline(
+                store=_st,
+                chunks=chunks,
+                reranker=reranker,
+                llm_client=llm_client,
+                embed_fn=embedder.embed,
+            ).run(
+                query=_q,
+                config=ModularRAGConfig(
+                    enable_graph=False,
+                    alpha=0.45,
+                    stage1_k=8,
+                    final_top_k=3,
+                    use_reranker=True,
+                ),
+                model=model_dropdown.value,
+                enable_thinking=thinking_toggle.value,
+            )
+        return _trace.final_candidates, _trace.final_answer
 
     _naive_hits, _naive_ans = _run_index(_naive_chunks)
     _docling_hits, _docling_ans = _run_index(_docling_chunks)
 
     _ab_html = render_ab_arena_comparison_svg(
-        baseline_hits=[(c.text, c.rerank_score) for c in _naive_hits],
+        baseline_hits=[(c.text, c.rerank_score or 0.0) for c in _naive_hits],
         prod_chunks=[
-            (f"Chunk #{c.chunk_id} ({c.section_title})", c.rerank_score, c.text)
+            (f"Chunk #{c.chunk_id} ({c.section_title})", c.rerank_score or 0.0, c.text)
             for c in _docling_hits
         ],
         left_title="📄 Index A: Naive Raw Text + Fixed Chunks",
@@ -305,18 +313,7 @@ def _(
     )
 
     def _render_chunk_cards(chunks):
-        _borders = ("#f59e0b", "#38bdf8", "#2dd4bf", "#c084fc")
-        return mo.Html(
-            "".join(
-                f'<div style="background:#0f172a;border-left:4px solid {_borders[i % 4]};'
-                f'padding:9px 12px;margin-bottom:8px;border-radius:6px;color:#f1f5f9;font-size:12.5px;">'
-                f'<div style="font-weight:700;color:{_borders[i % 4]};margin-bottom:4px;">'
-                f"Chunk #{c.chunk_id} · {html.escape(c.section_title)} ({c.char_length} chars)</div>"
-                f'<pre style="margin:0;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;">'
-                f"{html.escape(c.text)}</pre></div>"
-                for i, c in enumerate(chunks)
-            )
-        )
+        return mo.Html(render_chunk_cards_html(chunks, show_offsets=False))
 
     _tables = extract_markdown_tables(ingested_doc.markdown)
     _tables_md = (

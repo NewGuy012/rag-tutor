@@ -26,8 +26,8 @@ def _():
         ModularRAGConfig,
         ModularRAGPipeline,
         build_modular_rag_mermaid,
-        build_parent_child_chunks,
         contextualize_chunks,
+        escape_md_cell,
         get_default_client,
         load_sample_markdown_corpus,
         render_context_strategy_comparison_svg,
@@ -37,10 +37,6 @@ def _():
     )
 
     sample_docs_dir = _repo_root / "data" / "sample_docs"
-    raw_sample_docs = {
-        p.name: p.read_text(encoding="utf-8")
-        for p in sorted(sample_docs_dir.glob("*.md"))
-    }
     llm_client = get_default_client()
     corpus_chunks = load_sample_markdown_corpus(
         strategy="markdown", chunk_size=480, chunk_overlap=70
@@ -62,21 +58,22 @@ def _():
         HybridSearchEngine,
         ModularRAGConfig,
         build_modular_rag_mermaid,
-        build_parent_child_chunks,
         contextualize_chunks,
         corpus_chunks,
+        escape_md_cell,
         graph_store,
         html,
         hybrid_engine,
         llm_client,
+        load_sample_markdown_corpus,
         metadata_vals,
         mo,
         modular_pipeline,
-        raw_sample_docs,
         render_context_strategy_comparison_svg,
         render_fusion_comparison_svg,
         render_graph_communities_svg,
         render_subgraph_traversal_svg,
+        sample_docs_dir,
         store,
     )
 
@@ -187,6 +184,7 @@ def _(metadata_vals, mo):
 @app.cell
 def _(
     dept_filter,
+    escape_md_cell,
     graph_hops_ctl,
     graph_mode_ctl,
     graph_store,
@@ -201,7 +199,7 @@ def _(
     def _rank_rows(hits, fmt: str) -> str:
         return (
             "\n".join(
-                f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{r.score:{fmt}}` | `{html.escape(r.doc_source)}` > **{html.escape(r.section_title).replace('|', '\\|')}** |"
+                f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{r.score:{fmt}}` | `{html.escape(r.doc_source)}` > **{escape_md_cell(r.section_title)}** |"
                 for i, r in enumerate(hits)
             )
             or "| — | — | — | _Enter a query to search_ |"
@@ -228,7 +226,7 @@ def _(
         _comm_res = graph_store.search_global(_q, top_k_communities=4)
         _comm_rows = (
             "\n".join(
-                f"| **#{c.community_id}** | `{html.escape(c.title).replace('|', '\\|')}` | {len(c.triples)} | {len(c.source_chunk_ids)} | `{sc:.2f}` | {html.escape(c.summary).replace('|', '\\|')} |"
+                f"| **#{c.community_id}** | `{escape_md_cell(c.title)}` | {len(c.triples)} | {len(c.source_chunk_ids)} | `{sc:.2f}` | {escape_md_cell(c.summary)} |"
                 for c, sc in _comm_res
             )
             or "| — | _No communities matched_ | — | — | — | _Try a thematic query like 'Summarize the main themes across all documents'_ |"
@@ -251,7 +249,7 @@ def _(
         _graph_svg = render_subgraph_traversal_svg(_graph_res)
         _triple_rows = (
             "\n".join(
-                f"| **{hop}-hop** | `{html.escape(t.subject).replace('|', '\\|')}` | `--[{html.escape(t.predicate).replace('|', '\\|')}]-->` | `{html.escape(t.obj).replace('|', '\\|')}` | Chunk #{t.source_chunk_id} (`{html.escape(t.doc_source)}`) |"
+                f"| **{hop}-hop** | `{escape_md_cell(t.subject)}` | `--[{escape_md_cell(t.predicate)}]-->` | `{escape_md_cell(t.obj)}` | Chunk #{t.source_chunk_id} (`{html.escape(t.doc_source)}`) |"
                 for t, hop in _graph_res.matched_triples
             )
             or "| — | _No triples matched_ | — | — | — |"
@@ -271,7 +269,7 @@ def _(
 
     _sql_rows = (
         "\n".join(
-            f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{html.escape(r.department)}` | `{r.updated_year}` | `{r.score:.4f}` | `{html.escape(r.doc_source)}` > {html.escape(r.section_title).replace('|', '\\|')} |"
+            f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{html.escape(r.department)}` | `{r.updated_year}` | `{r.score:.4f}` | `{html.escape(r.doc_source)}` > {escape_md_cell(r.section_title)} |"
             for i, r in enumerate(_filtered_hits)
         )
         or "| — | — | _No rows matched SQL filter_ | — | — | — |"
@@ -360,6 +358,7 @@ def _(mo):
 
 @app.cell
 def _(
+    escape_md_cell,
     fusion_alpha_slider,
     fusion_query_preset,
     fusion_rrf_k_slider,
@@ -383,7 +382,7 @@ def _(
     )
 
     _conv_rows = "\n".join(
-        f"| **#{r.final_rank}** | Chunk #{r.chunk_id} | `{r.vector_score:.3f}` → **`{r.norm_vector_score:.3f}`** | `{r.bm25_score:.2f}` → **`{r.norm_bm25_score:.3f}`** | **`{r.convex_score:.4f}`** | `{r.rrf_score:.5f}` | `{html.escape(r.doc_source)}` > {html.escape(r.section_title).replace('|', '\\|')} |"
+        f"| **#{r.final_rank}** | Chunk #{r.chunk_id} | `{r.vector_score:.3f}` → **`{r.norm_vector_score:.3f}`** | `{r.bm25_score:.2f}` → **`{r.norm_bm25_score:.3f}`** | **`{r.convex_score:.4f}`** | `{r.rrf_score:.5f}` | `{html.escape(r.doc_source)}` > {escape_md_cell(r.section_title)} |"
         for r in _conv_res
     )
 
@@ -445,26 +444,22 @@ def _(mo):
 def _(
     DuckDBVectorStore,
     HybridSearchEngine,
-    build_parent_child_chunks,
     contextualize_chunks,
     ctx_child_size_ctl,
     ctx_query_preset,
     html,
+    load_sample_markdown_corpus,
     mo,
-    raw_sample_docs,
     render_context_strategy_comparison_svg,
+    sample_docs_dir,
 ):
     _cq, _target_doc = ctx_query_preset.value
-    _raw_children = []
-    for _fname, _ftext in raw_sample_docs.items():
-        for _ch in build_parent_child_chunks(
-            _ftext,
-            child_size=ctx_child_size_ctl.value,
-            child_overlap=40,
-            doc_source=_fname,
-        ):
-            _ch.chunk_id = len(_raw_children) + 1
-            _raw_children.append(_ch)
+    _raw_children = load_sample_markdown_corpus(
+        corpus_dir=sample_docs_dir,
+        strategy="parent_child",
+        chunk_size=ctx_child_size_ctl.value,
+        chunk_overlap=40,
+    )
 
     _ctx_children = contextualize_chunks(_raw_children)
 
@@ -630,6 +625,7 @@ def _(dept_options, mo):
 def _(
     ModularRAGConfig,
     build_modular_rag_mermaid,
+    escape_md_cell,
     expansion_mode_ctl,
     html,
     mo,
@@ -701,7 +697,7 @@ def _(
 
     _cand_rows = (
         "\n".join(
-            f"| **#{i + 1}** | Chunk #{c.chunk_id} | {', '.join(f'`{html.escape(s)}`' for s in c.sources)} | `{c.combined_score:.4f}` | {f'`{c.rerank_score:.4f}`' if c.rerank_score is not None else '_Bypassed_'} | `{html.escape(c.doc_source)}` > **{html.escape(c.section_title).replace('|', '\\|')}** |"
+            f"| **#{i + 1}** | Chunk #{c.chunk_id} | {', '.join(f'`{html.escape(s)}`' for s in c.sources)} | `{c.combined_score:.4f}` | {f'`{c.rerank_score:.4f}`' if c.rerank_score is not None else '_Bypassed_'} | `{html.escape(c.doc_source)}` > **{escape_md_cell(c.section_title)}** |"
             for i, c in enumerate(_trace.final_candidates)
         )
         or "| — | — | — | — | — | _No candidates retrieved_ |"

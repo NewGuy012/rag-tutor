@@ -28,6 +28,7 @@ def _():
         ModularRAGPipeline,
         build_modular_rag_mermaid,
         default_comparison_configs,
+        escape_md_cell,
         evaluate_pipeline,
         get_default_client,
         get_default_embedder,
@@ -48,6 +49,16 @@ def _():
         embedding_dim=local_embedder.dim, embed_fn=local_embedder.embed
     )
     local_store.index_chunks(base_chunks)
+    neural_store_ref: list[DuckDBVectorStore | None] = [None]
+
+    def can_reuse_base_index(cfg: EvalPipelineConfig) -> bool:
+        return (
+            cfg.chunk_strategy == "markdown"
+            and cfg.chunk_size == 480
+            and cfg.chunk_overlap == 70
+            and not cfg.contextualize
+        )
+
     return (
         DEFAULT_EVAL_BENCHMARK,
         DuckDBVectorStore,
@@ -57,13 +68,16 @@ def _():
         ModularRAGPipeline,
         base_chunks,
         build_modular_rag_mermaid,
+        can_reuse_base_index,
         default_client,
         default_comparison_configs,
+        escape_md_cell,
         evaluate_pipeline,
         html,
         local_embedder,
         local_store,
         mo,
+        neural_store_ref,
         render_abstention_sweep_svg,
         render_eval_leaderboard_svg,
         render_rag_triad_svg,
@@ -123,6 +137,7 @@ def _(
     local_embedder,
     local_store,
     mo,
+    neural_store_ref,
     resolve_embedder,
     status_msg,
 ):
@@ -140,11 +155,23 @@ def _(
 
     is_neural_active = bool(getattr(active_embedder, "is_neural", False))
     if is_neural_active:
-        active_store = DuckDBVectorStore(
-            embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
-        )
-        active_store.index_chunks(base_chunks)
+        _existing = neural_store_ref[0]
+        if _existing is None or _existing.embedding_dim != active_embedder.dim:
+            if _existing is not None:
+                _existing.close()
+            _existing = DuckDBVectorStore(
+                embedding_dim=active_embedder.dim, embed_fn=active_embedder.embed
+            )
+            neural_store_ref[0] = _existing
+        else:
+            _existing.embed_fn = active_embedder.embed
+            _existing.embed_batch_fn = getattr(active_embedder, "embed_batch", None)
+        _existing.index_chunks(base_chunks, replace=True)
+        active_store = _existing
     else:
+        if neural_store_ref[0] is not None:
+            neural_store_ref[0].close()
+            neural_store_ref[0] = None
         active_store = local_store
 
     active_modular = ModularRAGPipeline(
@@ -224,6 +251,7 @@ def _(mo):
 def _(
     active_embedder,
     active_store,
+    escape_md_cell,
     html,
     is_neural_active,
     local_store,
@@ -238,7 +266,7 @@ def _(
     def _fmt_rows(hits, fmt: str) -> str:
         return (
             "\n".join(
-                f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{r.score:{fmt}}` | `{html.escape(r.doc_source)}` > {html.escape(r.section_title).replace('|', '\\|')} |"
+                f"| **#{i + 1}** | Chunk #{r.chunk_id} | `{r.score:{fmt}}` | `{html.escape(r.doc_source)}` > {escape_md_cell(r.section_title)} |"
                 for i, r in enumerate(hits)
             )
             or "| — | — | — | _No results_ |"
@@ -347,6 +375,7 @@ def _(mo):
         options={
             "Markdown Section-Aware": "markdown",
             "Fixed-Character Window": "fixed",
+            "Parent-Child (Small-to-Big)": "parent_child",
         },
         value="Markdown Section-Aware",
         label="Chunk Strategy:",
@@ -363,6 +392,14 @@ def _(mo):
         label="Score Fusion:",
     )
     eval_rerank_ctl = mo.ui.switch(value=True, label="Reranker Proxy (Stage-2)")
+    eval_contextualize_ctl = mo.ui.switch(value=False, label="Contextualize Chunks")
+    eval_expansion_ctl = mo.ui.dropdown(
+        options={"None": "none", "Multi-Query": "multi_query", "HyDE": "hyde"},
+        value="None",
+        label="Query Expansion:",
+    )
+    eval_graph_ctl = mo.ui.switch(value=False, label="Enable GraphRAG")
+    eval_parent_expand_ctl = mo.ui.switch(value=False, label="Expand to Parent")
     eval_top_k_ctl = mo.ui.slider(1, 5, step=1, value=3, label="Top K:")
     eval_abstention_ctl = mo.ui.slider(
         0.0, 0.80, step=0.02, value=0.38, label="Abstention Cutoff:"
@@ -376,7 +413,11 @@ def _(mo):
         eval_alpha_ctl,
         eval_chunk_size_ctl,
         eval_chunk_strategy_ctl,
+        eval_contextualize_ctl,
+        eval_expansion_ctl,
         eval_fusion_ctl,
+        eval_graph_ctl,
+        eval_parent_expand_ctl,
         eval_rerank_ctl,
         eval_top_k_ctl,
         live_triad_btn,
@@ -391,12 +432,17 @@ def _(
     active_embedder,
     active_store,
     base_chunks,
+    can_reuse_base_index,
     default_comparison_configs,
     eval_abstention_ctl,
     eval_alpha_ctl,
     eval_chunk_size_ctl,
     eval_chunk_strategy_ctl,
+    eval_contextualize_ctl,
+    eval_expansion_ctl,
     eval_fusion_ctl,
+    eval_graph_ctl,
+    eval_parent_expand_ctl,
     eval_rerank_ctl,
     eval_top_k_ctl,
     evaluate_pipeline,
@@ -416,19 +462,24 @@ def _(
         name="5. Your Custom Config",
         chunk_strategy=eval_chunk_strategy_ctl.value,
         chunk_size=eval_chunk_size_ctl.value,
-        chunk_overlap=max(40, int(eval_chunk_size_ctl.value * 0.15)),
+        chunk_overlap=(
+            70
+            if eval_chunk_size_ctl.value == 480
+            else max(40, int(eval_chunk_size_ctl.value * 0.15))
+        ),
         alpha=eval_alpha_ctl.value,
         fusion_method=eval_fusion_ctl.value,
         use_reranker=eval_rerank_ctl.value,
         stage1_k=max(10, eval_top_k_ctl.value * 4),
         top_k=eval_top_k_ctl.value,
         abstention_threshold=eval_abstention_ctl.value,
+        contextualize=eval_contextualize_ctl.value,
+        expansion_mode=eval_expansion_ctl.value,
+        enable_graph=eval_graph_ctl.value,
+        expand_to_parent=eval_parent_expand_ctl.value,
     )
 
-    _same_index = (
-        custom_eval_cfg.chunk_strategy == "markdown"
-        and custom_eval_cfg.chunk_size == 480
-    )
+    _same_index = can_reuse_base_index(custom_eval_cfg)
     custom_eval_report = evaluate_pipeline(
         custom_eval_cfg,
         cases=DEFAULT_EVAL_BENCHMARK,
@@ -541,15 +592,21 @@ def _(
     active_store,
     all_eval_reports,
     base_chunks,
+    can_reuse_base_index,
     chat_model_ctl,
     custom_eval_cfg,
     custom_eval_report,
     default_client,
+    escape_md_cell,
     eval_abstention_ctl,
     eval_alpha_ctl,
     eval_chunk_size_ctl,
     eval_chunk_strategy_ctl,
+    eval_contextualize_ctl,
+    eval_expansion_ctl,
     eval_fusion_ctl,
+    eval_graph_ctl,
+    eval_parent_expand_ctl,
     eval_rerank_ctl,
     eval_top_k_ctl,
     evaluate_pipeline,
@@ -561,10 +618,7 @@ def _(
     use_llm_judge_ctl,
 ):
     if live_triad_btn.value:
-        _same_index = (
-            custom_eval_cfg.chunk_strategy == "markdown"
-            and custom_eval_cfg.chunk_size == 480
-        )
+        _same_index = can_reuse_base_index(custom_eval_cfg)
         triad_report = evaluate_pipeline(
             custom_eval_cfg,
             cases=DEFAULT_EVAL_BENCHMARK,
@@ -600,7 +654,7 @@ def _(
         f"{'🛑 Abstained' if c.abstained else ('✅ Hit #' + str(c.first_hit_rank) if c.first_hit_rank else '❌ Miss')} | "
         f"{'✅' if c.abstention_correct else '⚠️'} | "
         f"`{c.peak_confidence:.3f}` | `{c.recall:.2f}` | `{c.groundedness:.2f}` | `{c.answer_relevance:.2f}` | "
-        f"{html.escape(c.query[:70]).replace('|', '\\|')} |"
+        f"{escape_md_cell(c.query[:70])} |"
         for c in triad_report.case_results
     )
 
@@ -649,6 +703,16 @@ def _(
             ),
             mo.hstack(
                 [eval_alpha_ctl, eval_top_k_ctl, eval_abstention_ctl],
+                justify="start",
+                gap=2,
+            ),
+            mo.hstack(
+                [
+                    eval_expansion_ctl,
+                    eval_contextualize_ctl,
+                    eval_graph_ctl,
+                    eval_parent_expand_ctl,
+                ],
                 justify="start",
                 gap=2,
             ),

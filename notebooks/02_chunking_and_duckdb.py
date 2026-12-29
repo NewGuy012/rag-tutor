@@ -6,7 +6,6 @@ app = marimo.App(width="medium", app_title="RAG Tutor 02: Chunking & DuckDB Vect
 
 @app.cell
 def _():
-    import html
     import sys
     from pathlib import Path
 
@@ -22,6 +21,7 @@ def _():
         chunk_document,
         get_default_embedder,
         load_sample_markdown_corpus,
+        render_chunk_cards_html,
         render_chunk_timeline_svg,
         render_vector_hits_card,
     )
@@ -38,9 +38,9 @@ def _():
         doc_files,
         duck_store,
         embedder,
-        html,
         load_sample_markdown_corpus,
         mo,
+        render_chunk_cards_html,
         render_chunk_timeline_svg,
         render_vector_hits_card,
         sample_docs_dir,
@@ -91,8 +91,8 @@ def _(
     chunk_size_slider,
     doc_files,
     doc_selector,
-    html,
     mo,
+    render_chunk_cards_html,
     render_chunk_timeline_svg,
     strategy_selector,
 ):
@@ -146,26 +146,7 @@ def _(
         gap=2,
     )
 
-    _palette = ["#1e293b", "#172554", "#134e4a", "#3b0764", "#3f2e1e"]
-    _borders = ["#38bdf8", "#60a5fa", "#2dd4bf", "#c084fc", "#f59e0b"]
-    _cards = []
-    for _idx, _ch in enumerate(preview_chunks):
-        _bg = _palette[_idx % len(_palette)]
-        _bd = _borders[_idx % len(_borders)]
-        _escaped = html.escape(_ch.text)
-        _cards.append(
-            f"""
-            <div style="background:{_bg};border-left:4px solid {_bd};padding:10px 14px;margin-bottom:8px;border-radius:6px;color:#f1f5f9;font-size:13px;">
-              <div style="font-weight:700;color:{_bd};margin-bottom:4px;">
-                Chunk #{_ch.chunk_id} · Section: {html.escape(_ch.section_title)}
-                <span style="float:right;font-weight:400;color:#cbd5e1;">
-                  chars {_ch.start_char}..{_ch.end_char} ({_ch.char_length} chars, {_ch.word_count} words) · overlap={_ch.overlap_chars} chars
-                </span>
-              </div>
-              <div style="white-space:pre-wrap;font-family:ui-monospace,monospace;line-height:1.45;">{_escaped}</div>
-            </div>
-            """
-        )
+    _cards_html = render_chunk_cards_html(preview_chunks, show_offsets=True)
 
     mo.vstack(
         [
@@ -196,7 +177,7 @@ def _(
             mo.accordion(
                 {
                     f"📄 Expand to Inspect Individual Chunk Cards ({len(preview_chunks)} chunks)": mo.Html(
-                        "".join(_cards)
+                        _cards_html
                     )
                 },
                 expanded=True,
@@ -323,6 +304,7 @@ def _(
                     char_length INTEGER,
                     department VARCHAR,
                     updated_year INTEGER,
+                    parent_text VARCHAR,
                     embedding FLOAT[{embedder.dim}]
                 );
                 ```

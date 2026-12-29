@@ -52,6 +52,43 @@ def _clean_mermaid_label(txt: str, max_len: int = 42) -> str:
     return _trunc(re.sub(r"\s+", " ", compact).strip(), max_len)
 
 
+def _empty_state_card(body_html: str) -> str:
+    return (
+        '<div style="background:#0f172a;padding:14px;border-radius:12px;'
+        f'border:1px solid #334155;color:#94a3b8;font-size:13px;">{body_html}</div>'
+    )
+
+
+def render_chunk_cards_html(
+    chunks: Sequence[Chunk], *, show_offsets: bool = True
+) -> str:
+    """Render escaped dark-slate chunk preview cards for notebooks."""
+    palette = ("#1e293b", "#172554", "#134e4a", "#3b0764", "#3f2e1e")
+    borders = ("#38bdf8", "#60a5fa", "#2dd4bf", "#c084fc", "#f59e0b")
+    cards: list[str] = []
+    for idx, ch in enumerate(chunks):
+        bg = palette[idx % len(palette)]
+        bd = borders[idx % len(borders)]
+        meta = (
+            f"chars {ch.start_char}..{ch.end_char} ({ch.char_length} chars, "
+            f"{ch.word_count} words) · overlap={ch.overlap_chars} chars"
+            if show_offsets
+            else f"{ch.char_length} chars"
+        )
+        cards.append(
+            f'<div style="background:{bg};border-left:4px solid {bd};'
+            f"padding:10px 14px;margin-bottom:8px;border-radius:6px;"
+            f'color:#f1f5f9;font-size:13px;">'
+            f'<div style="font-weight:700;color:{bd};margin-bottom:4px;">'
+            f"Chunk #{ch.chunk_id} · {_esc(ch.section_title)}"
+            f'<span style="float:right;font-weight:400;color:#cbd5e1;font-size:12px;">'
+            f"{_esc(meta)}</span></div>"
+            f'<pre style="margin:0;white-space:pre-wrap;font-family:ui-monospace,monospace;'
+            f'font-size:12px;line-height:1.45;">{_esc(ch.text)}</pre></div>'
+        )
+    return "".join(cards)
+
+
 def _card_shell(
     title: str,
     subtitle: str,
@@ -1093,10 +1130,9 @@ def render_subgraph_traversal_svg(graph_result: GraphSearchResult) -> str:
     """Render a layered 3-column SVG showing Seed -> 1-Hop -> 2-Hop graph traversal."""
     triples = graph_result.matched_triples[:8]
     if not triples:
-        return (
-            '<div style="background:#0f172a;padding:14px;border-radius:12px;border:1px solid #334155;color:#94a3b8;font-size:13px;">'
+        return _empty_state_card(
             "🕸️ <strong>No Knowledge Graph entities matched this query.</strong> Try including terms like "
-            "<code>DuckDB</code>, <code>RRF-K60</code>, <code>Cross-Encoder</code>, <code>HyDE</code>, or <code>Qdrant</code>.</div>"
+            "<code>DuckDB</code>, <code>RRF-K60</code>, <code>Cross-Encoder</code>, <code>HyDE</code>, or <code>Qdrant</code>."
         )
 
     hop_level: dict[str, int] = {s: 0 for s in graph_result.seed_entities}
@@ -1328,11 +1364,10 @@ def render_graph_communities_svg(
 ) -> str:
     """Render thematic GraphRAG communities with hub entities and global relevance bars."""
     if not communities:
-        return (
-            '<div style="background:#0f172a;padding:14px;border-radius:12px;border:1px solid #334155;color:#94a3b8;font-size:13px;">'
+        return _empty_state_card(
             "🌐 <strong>No GraphRAG communities matched this query.</strong> Try a broad query like "
             '<code>"Summarize the main themes across all documents"</code> or mention entities like '
-            "<code>DuckDB</code>, <code>Contextual Retrieval</code>, or <code>Qdrant</code>.</div>"
+            "<code>DuckDB</code>, <code>Contextual Retrieval</code>, or <code>Qdrant</code>."
         )
 
     palette = ("#38bdf8", "#2dd4bf", "#c084fc", "#f59e0b", "#fb7185")
