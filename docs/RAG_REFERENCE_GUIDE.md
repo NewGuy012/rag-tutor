@@ -197,6 +197,7 @@ CREATE TABLE rag_chunks (
     char_length INTEGER,
     department VARCHAR,
     updated_year INTEGER,
+    parent_text VARCHAR DEFAULT '',
     embedding FLOAT[128]
 );
 

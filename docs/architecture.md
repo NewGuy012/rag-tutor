@@ -47,17 +47,17 @@ flowchart TB
 
 | Module | Role | Key Entry Points |
 | :--- | :--- | :--- |
-| [`scratch_rag.py`](../src/rag_tutor/scratch_rag.py) | Pure-Python cosine search, prompt isolation, sanitization, and confidence scoring | `SimpleVectorDB`, `build_rag_prompt` |
-| [`llm_backend.py`](../src/rag_tutor/llm_backend.py) | Loopback OpenAI-compatible LLM/embedding client with offline fallbacks | `LlamaMacOSClient`, `LlamaEmbeddingEngine`, `LocalEmbeddingEngine` |
-| [`ingestor.py`](../src/rag_tutor/ingestor.py) | Stage-0 file ingestion (native parsers, Docling routing, offline snapshots) | `ingest_file`, `ingest_bytes`, `chunk_with_docling_hybrid` |
-| [`chunker.py`](../src/rag_tutor/chunker.py) | Fixed-window, Markdown, Parent-Child, and Contextual chunkers with metadata inference | `Chunk`, `chunk_fixed_character`, `chunk_markdown_sections`, `build_parent_child_chunks`, `contextualize_chunks` |
-| [`duckdb_store.py`](../src/rag_tutor/duckdb_store.py) | Embedded DuckDB `FLOAT[N]` cosine search, in-process Python Okapi BM25, and SQL sandbox | `DuckDBVectorStore` |
+| [`scratch_rag.py`](../src/rag_tutor/scratch_rag.py) | Pure-Python cosine search, prompt isolation, sanitization, Markdown helpers, and confidence scoring | `SimpleVectorDB`, `build_rag_prompt`, `escape_md_cell`, `quote_markdown` |
+| [`llm_backend.py`](../src/rag_tutor/llm_backend.py) | Loopback OpenAI-compatible LLM/embedding client with cached model resolution, grounded gating, and offline fallbacks | `LlamaMacOSClient`, `LlamaMacOSClient.generate_grounded`, `LlamaEmbeddingEngine`, `LocalEmbeddingEngine` |
+| [`ingestor.py`](../src/rag_tutor/ingestor.py) | Stage-0 file ingestion (native parsers, Docling routing, offline snapshots, fence-aware fallback) | `ingest_file`, `ingest_bytes`, `chunk_with_docling_hybrid` |
+| [`chunker.py`](../src/rag_tutor/chunker.py) | Fixed-window, Markdown, Parent-Child, and Contextual chunkers with shared fence state and metadata inference | `Chunk`, `chunk_document`, `chunk_fixed_character`, `chunk_markdown_sections`, `build_parent_child_chunks`, `contextualize_chunks`, `update_fence_state` |
+| [`duckdb_store.py`](../src/rag_tutor/duckdb_store.py) | Embedded DuckDB `FLOAT[N]` cosine search, `parent_text` persistence, cached Python Okapi BM25 tokens, and SQL sandbox | `DuckDBVectorStore`, `DuckDBVectorStore.get_chunks` |
 | [`hybrid_search.py`](../src/rag_tutor/hybrid_search.py) | Stage-1 dense + sparse fusion via Weighted RRF or Min-Max Convex Combination | `HybridSearchEngine` |
 | [`reranker.py`](../src/rag_tutor/reranker.py) | Deterministic lexical Cross-Encoder proxy and sentence-level claim grounding audit | `CrossEncoderReranker` |
-| [`agentic_rag.py`](../src/rag_tutor/agentic_rag.py) | Sub-query planner, BM25-boosted retry loop, and claim verification | `AgenticRAGPipeline` |
-| [`modular_graph_rag.py`](../src/rag_tutor/modular_graph_rag.py) | Composable HyDE/Multi-Query expansion, Local KG BFS & Global Community GraphRAG, Parent-Section expansion, and fusion | `ModularRAGPipeline`, `KnowledgeGraphStore`, `GraphCommunity`, `QueryExpander` |
-| [`evaluator.py`](../src/rag_tutor/evaluator.py) | 15-case IR benchmark, RAG Triad scoring, and abstention threshold sweeps | `evaluate_pipeline`, `sweep_abstention_thresholds` |
-| [`visualizations.py`](../src/rag_tutor/visualizations.py) | Pure-Python SVG charts (PCA, timelines, RRF, heatmaps, triads) & Mermaid builders | `render_*_svg`, `build_*_mermaid*` |
+| [`agentic_rag.py`](../src/rag_tutor/agentic_rag.py) | Sub-query planner, BM25-boosted retry loop, grounded gating, and claim verification | `AgenticRAGPipeline` |
+| [`modular_graph_rag.py`](../src/rag_tutor/modular_graph_rag.py) | Composable HyDE/Multi-Query expansion, Local KG BFS & Global Community GraphRAG, Parent-Section expansion, and shared `retrieve()` core | `ModularRAGPipeline`, `ModularRetrievalResult`, `KnowledgeGraphStore`, `GraphCommunity`, `QueryExpander` |
+| [`evaluator.py`](../src/rag_tutor/evaluator.py) | 15-case IR benchmark (reusing `ModularRAGPipeline.retrieve` with optional Contextual/GraphRAG/Expansion flags), RAG Triad scoring, and abstention sweeps | `evaluate_pipeline`, `sweep_abstention_thresholds` |
+| [`visualizations.py`](../src/rag_tutor/visualizations.py) | Pure-Python SVG charts, chunk preview cards, & Mermaid builders | `render_*_svg`, `render_chunk_cards_html`, `build_*_mermaid*` |
 
 > [`__init__.py`](../src/rag_tutor/__init__.py) re-exports the public API used across the notebooks and test suite.
 
@@ -103,6 +103,7 @@ erDiagram
         INTEGER char_length
         VARCHAR department
         INTEGER updated_year
+        VARCHAR parent_text "DEFAULT ''"
         FLOAT_N embedding "FLOAT[1..4096], default 128"
     }
 
@@ -117,8 +118,8 @@ erDiagram
     RAG_CHUNKS ||--o{ KNOWLEDGE_TRIPLE : "grounds via source_chunk_id"
 ```
 
-- **Locked-down DuckDB**: Connects with external access, persistent secrets, and extension auto-loading disabled, then locks configuration. Because extensions remain locked, Okapi BM25 runs in pure Python over rows fetched from DuckDB.
-- **Dual-mode embeddings (`llm_backend.py`)**: `LlamaEmbeddingEngine` calls local `/v1/embeddings` (default `:9932` in UI, caching up to 4,096 vectors) and falls back to `LocalEmbeddingEngine`—a deterministic 128-D vector combining semantic concept clusters, signed MD5 token hashes, and character 3-grams.
+- **Locked-down DuckDB**: Connects with external access, persistent secrets, and extension auto-loading disabled, then locks configuration. `rag_chunks` persists `parent_text` (auto-migrated on legacy files via `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) so pipelines and evaluators can run from `store` alone via `get_chunks()`. Okapi BM25 runs in pure Python over an in-memory per-row token cache invalidated on `index_chunks()` and `clear()`.
+- **Dual-mode embeddings (`llm_backend.py`)**: `LlamaEmbeddingEngine` calls local `/v1/embeddings` (default `:9932` in UI, caching up to 4,096 vectors and reusing its probed model ID) and falls back to `LocalEmbeddingEngine`—a deterministic 128-D vector combining semantic concept clusters, signed MD5 token hashes, and character 3-grams. `LlamaMacOSClient` caches `/v1/models` resolution for 10 seconds and centralizes abstention gating + `<context>` prompting in `generate_grounded()`.
 - **In-memory Knowledge Graph (`modular_graph_rag.py`)**: Links curated triples and chunk-extracted `(Subject, predicate, Object)` patterns, supporting both **Local 1–3 hop BFS** (default 2) and **Global Community Summaries** (`detect_communities()` / `search_global()`, hub-seeded multi-source BFS partitioning)—both scoped to SQL-filtered chunks when `department` or `updated_year` filters are active.
 
 ---
@@ -193,7 +194,7 @@ sequenceDiagram
 
 ## 6. Evaluation & Notebook Map
 
-[`evaluator.py`](../src/rag_tutor/evaluator.py) benchmarks pipelines across 15 labeled cases (exact code, semantic paraphrase, multi-hop, metadata-filtered, and unanswerable traps), reporting **Recall@K**, **MRR**, **nDCG@K**, refusal rates, and **The RAG Triad** (*Context Relevance*, *Groundedness*, *Answer Relevance*). `sweep_abstention_thresholds()` evaluates cutoffs from `0.0` to `0.8` on cached results without re-querying DuckDB.
+[`evaluator.py`](../src/rag_tutor/evaluator.py) benchmarks pipelines across 15 labeled cases (exact code, semantic paraphrase, multi-hop, metadata-filtered, and unanswerable traps) by reusing `ModularRAGPipeline.retrieve()` and `LlamaMacOSClient.generate_grounded()`, with optional `EvalPipelineConfig` flags for Contextual Retrieval, Parent-Child chunking, HyDE/Multi-Query expansion, and GraphRAG. It reports **Recall@K**, **MRR**, **nDCG@K**, refusal rates, and **The RAG Triad** (*Context Relevance*, *Groundedness*, *Answer Relevance*). `sweep_abstention_thresholds()` evaluates cutoffs from `0.0` to `0.8` on cached results without re-querying DuckDB.
 
 | Notebook | Focus | Primary Modules & Data |
 | :--- | :--- | :--- |
