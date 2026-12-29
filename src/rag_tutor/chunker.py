@@ -62,20 +62,26 @@ class Chunk:
         return dept_ok and year_ok
 
 
+def update_fence_state(line: str, active_fence: str | None) -> tuple[str | None, bool]:
+    """Advance Markdown code-fence state; return `(next_fence, is_fence_line)`."""
+    if fence_m := _FENCE_RE.match(line):
+        marker = fence_m.group(1)[0]
+        return (None if active_fence == marker else (active_fence or marker)), True
+    return active_fence, False
+
+
 def extract_markdown_headings(text: str) -> list[tuple[int, str]]:
     """Return `(char_offset, heading_title)` for `#`..`###` headings outside code fences."""
     headings: list[tuple[int, str]] = []
     cursor = 0
     active_fence: str | None = None
     for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if fence_m := _FENCE_RE.match(line):
-            marker = fence_m.group(1)
-            if active_fence is None:
-                active_fence = marker[0]
-            elif marker[0] == active_fence:
-                active_fence = None
-        elif active_fence is None and (m := _HEADING_RE.match(stripped)):
+        active_fence, is_fence = update_fence_state(line, active_fence)
+        if (
+            not is_fence
+            and active_fence is None
+            and (m := _HEADING_RE.match(line.strip()))
+        ):
             headings.append((cursor, m.group(2).strip()))
         cursor += len(line)
     return headings
@@ -147,67 +153,18 @@ def iter_markdown_sections(text: str) -> list[tuple[str, int, int]]:
     return bounds
 
 
-def chunk_markdown_sections(
+def _chunk_markdown_by_size(
     text: str,
-    max_chunk_size: int = 550,
-    chunk_overlap: int = 80,
-    doc_source: str = "document.md",
+    max_size: int,
+    overlap: int,
+    doc_source: str,
+    *,
+    subchunk_label: str,
 ) -> list[Chunk]:
-    """Split Markdown by `#`..`###` headings and subdivide long sections."""
+    """Split Markdown by `#`..`###` headings and subdivide oversized sections."""
     if not text.strip():
         return []
-    max_chunk_size = max(60, int(max_chunk_size))
-    bounds = iter_markdown_sections(text)
-
-    chunks: list[Chunk] = []
-    department, updated_year = infer_doc_metadata(doc_source)
-    for sec_title, raw_start, raw_end in bounds:
-        raw_sec = text[raw_start:raw_end]
-        sec_text = raw_sec.strip()
-        if len(sec_text) < MIN_CHUNK_CHARS:
-            continue
-        s_start = raw_start + (len(raw_sec) - len(raw_sec.lstrip()))
-        s_end = s_start + len(sec_text)
-        if len(sec_text) <= max_chunk_size:
-            chunks.append(
-                Chunk(
-                    chunk_id=len(chunks) + 1,
-                    doc_source=doc_source,
-                    section_title=sec_title,
-                    text=sec_text,
-                    start_char=s_start,
-                    end_char=s_end,
-                    department=department,
-                    updated_year=updated_year,
-                    parent_text=sec_text,
-                )
-            )
-        else:
-            for idx, sc in enumerate(
-                chunk_fixed_character(
-                    sec_text, max_chunk_size, chunk_overlap, doc_source
-                )
-            ):
-                sc.chunk_id = len(chunks) + 1
-                sc.section_title = f"{sec_title} (Part {idx + 1})"
-                sc.start_char += s_start
-                sc.end_char += s_start
-                sc.parent_text = sec_text
-                chunks.append(sc)
-
-    return chunks
-
-
-def build_parent_child_chunks(
-    text: str,
-    child_size: int = 220,
-    child_overlap: int = 40,
-    doc_source: str = "document.md",
-) -> list[Chunk]:
-    """Split Markdown into compact child chunks retaining full parent section text."""
-    if not text.strip():
-        return []
-    child_size = max(60, int(child_size))
+    max_size = max(60, int(max_size))
     chunks: list[Chunk] = []
     department, updated_year = infer_doc_metadata(doc_source)
     for sec_title, raw_start, raw_end in iter_markdown_sections(text):
@@ -217,7 +174,7 @@ def build_parent_child_chunks(
             continue
         s_start = raw_start + (len(raw_sec) - len(raw_sec.lstrip()))
         s_end = s_start + len(sec_text)
-        if len(sec_text) <= child_size:
+        if len(sec_text) <= max_size:
             chunks.append(
                 Chunk(
                     chunk_id=len(chunks) + 1,
@@ -233,15 +190,39 @@ def build_parent_child_chunks(
             )
         else:
             for idx, sc in enumerate(
-                chunk_fixed_character(sec_text, child_size, child_overlap, doc_source)
+                chunk_fixed_character(sec_text, max_size, overlap, doc_source)
             ):
                 sc.chunk_id = len(chunks) + 1
-                sc.section_title = f"{sec_title} (Child {idx + 1})"
+                sc.section_title = f"{sec_title} ({subchunk_label} {idx + 1})"
                 sc.start_char += s_start
                 sc.end_char += s_start
                 sc.parent_text = sec_text
                 chunks.append(sc)
     return chunks
+
+
+def chunk_markdown_sections(
+    text: str,
+    max_chunk_size: int = 550,
+    chunk_overlap: int = 80,
+    doc_source: str = "document.md",
+) -> list[Chunk]:
+    """Split Markdown by `#`..`###` headings and subdivide long sections."""
+    return _chunk_markdown_by_size(
+        text, max_chunk_size, chunk_overlap, doc_source, subchunk_label="Part"
+    )
+
+
+def build_parent_child_chunks(
+    text: str,
+    child_size: int = 220,
+    child_overlap: int = 40,
+    doc_source: str = "document.md",
+) -> list[Chunk]:
+    """Split Markdown into compact child chunks retaining full parent section text."""
+    return _chunk_markdown_by_size(
+        text, child_size, child_overlap, doc_source, subchunk_label="Child"
+    )
 
 
 def contextualize_chunks(
@@ -316,7 +297,7 @@ def chunk_document(
     chunk_overlap: int = 60,
     doc_source: str = "document.md",
 ) -> list[Chunk]:
-    """Dispatch document chunking by strategy (`'markdown'` or `'fixed'`)."""
+    """Dispatch document chunking by strategy (`'markdown'`, `'fixed'`, or `'parent_child'`)."""
     if strategy == "fixed":
         return chunk_fixed_character(
             text,
@@ -331,8 +312,15 @@ def chunk_document(
             chunk_overlap=chunk_overlap,
             doc_source=doc_source,
         )
+    if strategy == "parent_child":
+        return build_parent_child_chunks(
+            text,
+            child_size=chunk_size,
+            child_overlap=chunk_overlap,
+            doc_source=doc_source,
+        )
     raise ValueError(
-        f"Unsupported chunking strategy {strategy!r}; expected 'markdown' or 'fixed'."
+        f"Unsupported chunking strategy {strategy!r}; expected 'markdown', 'fixed', or 'parent_child'."
     )
 
 

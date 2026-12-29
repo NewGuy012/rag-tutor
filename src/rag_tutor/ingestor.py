@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from .chunker import (
-    _FENCE_RE,
     MIN_CHUNK_CHARS,
     Chunk,
     chunk_document,
     extract_markdown_headings,
     infer_doc_metadata,
     iter_markdown_sections,
+    update_fence_state,
 )
 
 DOCLING_INSTALL_HINT = (
@@ -349,9 +349,8 @@ def extract_markdown_tables(text: str) -> list[str]:
     fence: str | None = None
     i, n = 0, len(lines)
     while i < n:
-        if m := _FENCE_RE.match(lines[i]):
-            ch = m.group(1)[0]
-            fence = None if fence == ch else (fence or ch)
+        fence, is_fence = update_fence_state(lines[i], fence)
+        if is_fence:
             i += 1
             continue
         if (
@@ -638,6 +637,24 @@ def _locate_span(full_text: str, snippet: str, search_from: int = 0) -> tuple[in
     return idx, min(len(full_text), idx + len(probe))
 
 
+def _split_markdown_blocks(section: str) -> list[str]:
+    """Split a Markdown section on blank lines without tearing fenced code blocks."""
+    blocks: list[str] = []
+    cur: list[str] = []
+    fence: str | None = None
+    for line in section.splitlines():
+        fence, _ = update_fence_state(line, fence)
+        if not line.strip() and fence is None:
+            if block := "\n".join(cur).strip():
+                blocks.append(block)
+            cur.clear()
+        else:
+            cur.append(line)
+    if block := "\n".join(cur).strip():
+        blocks.append(block)
+    return blocks
+
+
 def _chunk_table_atomic_fallback(
     markdown: str, max_tokens: int, doc_source: str
 ) -> list[Chunk]:
@@ -648,14 +665,25 @@ def _chunk_table_atomic_fallback(
     dept, year = infer_doc_metadata(doc_source)
     chunks: list[Chunk] = []
 
-    def _emit(parts: list[str], title: str, raw_start: int) -> None:
+    def _emit(parts: list[str], title: str, raw_start: int, parent_text: str) -> None:
         body = "\n\n".join(parts).strip()
         if len(body) < MIN_CHUNK_CHARS:
             return
         text = body if body.startswith("#") else f"{title}\n{body}"
         s_pos, e_pos = _locate_span(markdown, body, raw_start)
         chunks.append(
-            Chunk(len(chunks) + 1, doc_source, title, text, s_pos, e_pos, 0, dept, year)
+            Chunk(
+                len(chunks) + 1,
+                doc_source,
+                title,
+                text,
+                s_pos,
+                e_pos,
+                0,
+                dept,
+                year,
+                parent_text=parent_text,
+            )
         )
 
     for title, raw_start, raw_end in iter_markdown_sections(markdown):
@@ -664,19 +692,19 @@ def _chunk_table_atomic_fallback(
             continue
         buf: list[str] = []
 
-        for block in (b.strip() for b in re.split(r"\n{2,}", section) if b.strip()):
+        for block in _split_markdown_blocks(section):
             if extract_markdown_tables(block):
                 if buf:
-                    _emit(buf, title, raw_start)
+                    _emit(buf, title, raw_start, section)
                     buf = []
-                _emit([block], title, raw_start)
+                _emit([block], title, raw_start, section)
                 continue
             if buf and sum(len(p) + 2 for p in buf) + len(block) > max_chars:
-                _emit(buf, title, raw_start)
+                _emit(buf, title, raw_start, section)
                 buf = []
             buf.append(block)
         if buf:
-            _emit(buf, title, raw_start)
+            _emit(buf, title, raw_start, section)
     return chunks
 
 
